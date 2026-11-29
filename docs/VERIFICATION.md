@@ -4167,3 +4167,26 @@ build and all public-boundary checks pass. The two new unit checks cover source
 mismatch, source-to-output retiming/repetition, exclusive ends and no mutation.
 This change adds evaluation tooling/documentation only; no production editor
 behavior, private AI service, installed app or deployment is changed.
+
+
+## November 29 — Eva asks onboarding questions (local only)
+
+Use the existing animated Eva beside a speech bubble for all five setup
+questions and the final name question. A visible Eva label identifies the
+speaker; the first question uses her greeting pose. Share the component between
+web and desktop, retain translated question/instruction text, heading focus,
+answer persistence, navigation and reduced-motion behavior. Compact artwork and
+wrapping keep the bubble within narrow screens; colors follow the active theme.
+
+Typecheck, all 130 current unit tests, production web/desktop builds and public
+artifact boundary checks pass. The full onboarding/sign-in/name-save fixture
+passes in Chromium and WebKit; Chromium also passes legacy-draft recovery.
+An isolated visual harness checks all five questions at 320/390/1440 px in both
+engines and light/dark themes, including loaded Eva artwork, heading focus and
+no horizontal overflow. The actual built desktop gate passes all questions and
+account handoff in sandboxed Electron with isolated storage and a fixture IPC
+bridge. Mobile and desktop screenshots were visually reviewed under ignored
+outputs/eva-onboarding. The harness waits for navigation requests to settle to
+avoid WebKit cancellation errors between reloads. These account/IPC fixtures do
+not establish genuine Publik connectivity; no paid AI request was made.
+Local development only: no push, deployment or installed-app replacement.

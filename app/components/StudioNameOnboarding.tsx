@@ -3,6 +3,7 @@ import { t as uiText } from "@/lib/editor/i18n";
 
 import { useState } from "react";
 import { onboardingDisplayName } from "@/lib/editor/profile";
+import { OnboardingQuestion } from "./OnboardingQuestion";
 import "./studio-onboarding.css";
 
 export function StudioNameOnboarding({
@@ -55,7 +56,7 @@ export function StudioNameOnboarding({
           }
         }}
       >
-        <h1>{uiText("Who runs this studio?")}</h1>
+        <OnboardingQuestion title={uiText("Who runs this studio?")} />
         <label>
           {uiText("First name ")}
           <span className="name-field-hint">{uiText("Required")}</span>

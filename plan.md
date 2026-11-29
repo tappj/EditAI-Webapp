@@ -2896,3 +2896,14 @@ build and all public-boundary checks pass. The two new unit checks cover source
 mismatch, source-to-output retiming/repetition, exclusive ends and no mutation.
 This change adds evaluation tooling/documentation only; no production editor
 behavior, private AI service, installed app or deployment is changed.
+
+
+## November 29 — Eva onboarding speech bubbles (local only)
+
+Eva now asks the five setup questions and final name question through a shared,
+theme-aware speech bubble beside her existing animated artwork. Preserve the
+question copy, selections, draft recovery and keyboard/reduced-motion behavior.
+Typecheck, 130 unit tests, web/desktop builds and artifact checks pass. Full
+onboarding passes in Chromium/WebKit; responsive checks cover both themes at
+320/390/1440 px. The built desktop gate passes in isolated Electron with fixture
+IPC. See docs/VERIFICATION.md for boundaries. Local checkpoint only; no release.

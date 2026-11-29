@@ -19,7 +19,7 @@ try { sharedHooksPath = git("config", "--local", "--get", "core.hooksPath"); } c
 if (sharedHooksPath === ".githooks") git("config", "--local", "--unset", "core.hooksPath");
 git("config", "--worktree", "core.hooksPath", ".githooks");
 git("config", "--worktree", "push.default", "current");
-git("config", "--worktree", "branch.codex/desktop-migration.pushRemote", "origin");
+git("config", "--worktree", "branch.main.pushRemote", "origin");
 
 // Create local encryption material once. Never inspect or overwrite existing secrets.
 try {
@@ -35,9 +35,9 @@ try {
   if (error.code !== "EEXIST") throw error;
   console.log("Existing local configuration preserved without reading it.");
 }
-console.log("Development push guard installed; existing Git privacy guard preserved.");
+console.log("Production main pushes enabled; existing Git privacy guard preserved.");
 setupDevelopmentDatabase();
-console.log(`Current branch: ${git("branch", "--show-current")}. Work on codex/desktop-migration.`);
-console.log("Web: npm run dev → http://127.0.0.1:5173");
+console.log(`Current branch: ${git("branch", "--show-current")}. Work on main; publish verified web/desktop changes by default.`);
+console.log("Optional local testing only when requested: npm run dev → http://127.0.0.1:5173");
 console.log("Desktop: npm run desktop:dev → isolated EditAI Dev profile");
 console.log("No source was pushed, no release was published, and the installed app was not changed.");

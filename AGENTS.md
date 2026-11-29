@@ -1,10 +1,10 @@
 # EditAI Studio
 
-This is the independent web editor. Do not modify the sibling iOS project or the older private marketing website. Work on `codex/desktop-migration`; `main` represents released source. Preserve remote history and never force-push.
+This is the independent web editor. Do not modify the sibling iOS project or the older private marketing website. Work directly on `main`. Preserve remote history and never force-push.
 
-The owner's November 27 development-only instruction supersedes the earlier automatic main-push/publication instruction. Ordinary changes stay local on `codex/desktop-migration`. Commit local checkpoints; push that development branch only when asked to back up/share work. Do not push/merge to `main`, create release tags, deploy a Site, publish a desktop release, or replace the installed Mac app unless the owner explicitly requests a release. Do not interpret an ordinary fix or interface request as release authorization. Read `docs/DEVELOPING.md` for setup and the release checklist. Do not bypass the development push guard during ordinary work.
+The owner's November 29 immediate-production instruction supersedes the November 27 development-only rule. Until the owner explicitly asks to return to local-first development after users arrive, ordinary requested changes include committing/pushing `main` and publishing the verified live website and matching desktop release. Do not stop at a source push or ask for repeated release permission. Do not use the development branch/workspace as the default or leave a local dev server running. Keep optional local testing tools/profiles available for the future; isolated temporary verification is still required and should be stopped afterward. Read `docs/DEVELOPING.md` for the release checklist.
 
-Web and desktop are one shared product: a request mentioning either platform applies to both unless explicitly limited. Test shared changes in both. For an explicitly requested production release, publish the verified web update and matching signed/notarized desktop release, including installed-app verification, subject to any explicit owner deferral. Source pushes alone are insufficient. The previous Mac notarization deferral was resolved during the verified November 27 release; future releases still require working signing/notarization and installed-app acceptance.
+Web and desktop are one shared product: a request mentioning either platform applies to both unless explicitly limited. Test shared changes in both. Production updates include the verified web deployment and matching signed/notarized desktop release, including installed-app verification, subject to any explicit owner deferral. Keep signing/notarization and installed-app acceptance working. Never force-push, rewrite old ancestry, expose credentials, bypass authentication or claim release parity when a binary is deferred.
 
 Read `plan.md` and `docs/VERIFICATION.md` before claiming completion. Tests using fixture authentication do not prove real Publik connectivity. Do not add production authentication bypasses or fake AI responses. Native editing contracts and editorial safety checks live under `lib/ios`; keep stable source word IDs and validate AI edits atomically.
 
@@ -18,7 +18,7 @@ chosen supported provider directly. Do not restore a separate AI service, gatewa
 origin/token configuration or a second source checkout. Keep credentials outside
 source/renderer assets and preserve consent, account isolation, deletion fencing,
 saved-job reuse and atomic source-word validation. The owner will manage GitHub
-visibility; this change does not authorize publishing or changing repository access.
+visibility; do not change repository access without a specific request.
 
 ## publik API
 - Base URL: https://publikhq.com/api/v1 (OpenAI Chat Completions, Responses, Anthropic Messages).

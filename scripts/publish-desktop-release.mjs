@@ -15,7 +15,7 @@ try {
     );
   const dir = resolve("desktop/release"),
     arch = process.arch,
-    tag = "v0.2.65",
+    tag = "v0.2.66",
     app = resolve(
       dir,
       "mac" + (arch === "arm64" ? "-arm64" : "") + "/EditAI.app",
@@ -47,7 +47,7 @@ try {
     !accepted.runtime.sandbox ||
     !accepted.runtime.contextIsolation ||
     accepted.runtime.nodeIntegration ||
-    accepted.runtime.version !== "0.2.65"
+    accepted.runtime.version !== "0.2.66"
   )
     throw Error("Installed application acceptance has not passed.");
   if (
@@ -240,7 +240,7 @@ try {
   const names = (await readdir(dir)).filter(
     (n) =>
       n === "latest-mac.yml" ||
-      (n.startsWith(`EditAI-0.2.65-mac-${arch}.`) &&
+      (n.startsWith(`EditAI-0.2.66-mac-${arch}.`) &&
         /\.(dmg|zip|blockmap)$/.test(n) &&
         !n.endsWith(".dmg.blockmap")),
   );
@@ -276,7 +276,7 @@ try {
       signed.artifactSha256?.[name] !== sha(await readFile(resolve(dir, name)))
     )
       throw Error("Release artifacts changed after verification.");
-  const sourceName = "EditAI-0.2.65-native-corresponding-source.tar.xz";
+  const sourceName = "EditAI-0.2.66-native-corresponding-source.tar.xz";
   await copyFile(source, resolve(dir, sourceName));
   names.push(sourceName);
   const checksums = [];
@@ -287,9 +287,9 @@ try {
   const notes = resolve("outputs/desktop-release-notes.md");
   await writeFile(
     notes,
-    "EditAI Desktop 0.2.65 for macOS " +
+    "EditAI Desktop 0.2.66 for macOS " +
       arch +
-      ". Eva now asks the onboarding questions in speech bubbles, including the name question, with responsive light and dark layouts. First cuts preserve independent speech evidence and align rejected-take edges to measured audio; unavailable audio analysis leaves the saved task recoverable. Processing retains continuous percentages without the redundant Estimated progress label. Existing editor, language, support and privacy features are retained. Signed, notarized and verified in the installed Mac app with native MP4 export. Web: https://editai.it.com. Windows is not included.\n",
+      ". AI instructions, editorial selection, final review and Eva now run from the same repository and directly in the desktop main process, without a separate EditAI AI service. Includes the latest managed editorial sampling settings, recoverable local AI jobs and account-deletion fencing. Desktop startup loads all current database migrations. Existing onboarding, editing, export and support features are retained. Signed, notarized and verified in the installed Mac app with native MP4 export. Web: https://editai.it.com. Windows is not included.\n",
   );
   // The draft contains the exact signed ZIP used by macOS CI to assemble the DMG.
   // Keep it private until every release artifact and the installed app pass.
@@ -306,7 +306,7 @@ try {
   );
   if (!draft.isDraft)
     throw Error("Expected a private draft release before publication.");
-  const zipName = `EditAI-0.2.65-mac-${arch}.zip`;
+  const zipName = `EditAI-0.2.66-mac-${arch}.zip`;
   const remoteZip = draft.assets.find((asset) => asset.name === zipName);
   if (
     !remoteZip ||
@@ -345,7 +345,7 @@ try {
     "--repo",
     "tappj/EditAI-Webapp",
     "--title",
-    "EditAI Desktop 0.2.65",
+    "EditAI Desktop 0.2.66",
     "--notes-file",
     notes,
     "--draft=false",
@@ -358,7 +358,7 @@ try {
         {
           platform: "macos",
           arch,
-          version: "0.2.65",
+          version: "0.2.66",
           url: `https://github.com/tappj/EditAI-Webapp/releases/download/${tag}/${dmg}`,
           signed: true,
           notarized: true,

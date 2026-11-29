@@ -2,7 +2,7 @@
 
 Upload your clips, edit with Eva, and export your video in your browser or on Mac.
 
-![EditAI Studio Home — Upload clips, Record, Batch, Analyze and Transcribe](https://raw.githubusercontent.com/tappj/EditAI-Webapp/codex/desktop-migration/docs/images/editai-home.png)
+![EditAI Studio Home — Upload clips, Record, Batch, Analyze and Transcribe](https://raw.githubusercontent.com/tappj/EditAI-Webapp/main/docs/images/editai-home.png)
 
 [Open the app](https://editai.it.com/sign-in) · [Download for Mac (macOS 15+, Apple Silicon)](https://github.com/tappj/EditAI-Webapp/releases/download/v0.2.64/EditAI-0.2.64-mac-arm64.dmg)
 
@@ -12,7 +12,7 @@ Upload your clips, edit with Eva, and export your video in your browser or on Ma
 - **Record or upload** — read your script while recording, or batch up to 10 uploads.
 - **Export** — save your finished video as an MP4.
 
-![Edit with Eva — video preview, clip controls, overlays and Auto captions on the timeline](https://raw.githubusercontent.com/tappj/EditAI-Webapp/codex/desktop-migration/docs/images/editai-editor.png)
+![Edit with Eva — video preview, clip controls, overlays and Auto captions on the timeline](https://raw.githubusercontent.com/tappj/EditAI-Webapp/main/docs/images/editai-editor.png)
 
 ## Before you start
 

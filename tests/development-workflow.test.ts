@@ -18,20 +18,22 @@ function fixture(t: { after: (fn: () => void) => void }) {
   });
 }
 
-test("development push guard rejects protected refs, deletes and combined pushes", t => {
+test("production main pushes are allowed while destructive refs and tags require opt-in", t => {
   const run = fixture(t);
-  for (const ref of ["refs/heads/main", "refs/heads/master", "refs/tags/v1.0.0"]) {
+  for (const ref of ["refs/heads/master", "refs/tags/v1.0.0"]) {
     for (const input of [update(ref), update("refs/heads/codex/desktop-migration") + update(ref), `delete ${"0".repeat(40)} ${ref} ${sha}\n`]) {
       const result = run(input);
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /reserved for explicitly requested releases/);
+      assert.match(result.stderr, /require explicit release opt-in/);
     }
   }
   assert.equal(run(update("refs/heads/codex/desktop-migration")).status, 0);
-  assert.equal(run(update("refs/heads/main"), "1").status, 0);
+  assert.equal(run(update("refs/heads/main")).status, 0);
+  assert.equal(run(`delete ${"0".repeat(40)} refs/heads/main ${sha}\n`).status, 1);
+  assert.equal(run(update("refs/tags/v1.0.0"), "1").status, 0);
 });
 
-test("release opt-in and development pushes still run the original privacy guard", t => {
+test("normal main pushes and explicit releases still run the original privacy guard", t => {
   const root = mkdtempSync(join(tmpdir(), "editai-hook-chain-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", root]);
@@ -40,7 +42,7 @@ test("release opt-in and development pushes still run the original privacy guard
   for (const ref of ["refs/heads/main", "refs/heads/codex/desktop-migration"]) {
     const result = spawnSync(process.execPath, [guard, "origin", "https://example.test/repo"], {
       cwd: root, input: update(ref), encoding: "utf8",
-      env: { ...process.env, EDITAI_ALLOW_RELEASE_PUSH: "1" },
+      env: { ...process.env, EDITAI_ALLOW_RELEASE_PUSH: "" },
     });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Existing privacy guard ran/);

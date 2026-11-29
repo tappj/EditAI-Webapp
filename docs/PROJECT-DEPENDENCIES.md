@@ -57,11 +57,13 @@ These remain necessary where used, but are not separate EditAI source projects:
   and signing identities. Keep them outside Git. Generated builds, caches,
   personal media and evaluation results stay ignored.
 
-## Source push versus production
+## Current production workflow
 
-The November 29 cleanup and authorized development-branch push do not deploy the
-website, replace the installed Mac app, change repository visibility or delete
-hosted services. Previously published apps keep their released behavior until a
-verified matching web/desktop release replaces it. Retire the old hosted AI
-service only after that cutover and after dealing with its existing saved jobs.
-The consolidated source itself has no dependency on that extra service.
+The owner's later November 29 instruction supersedes the earlier development-only
+rule. Work and push directly on main, then publish verified website/desktop updates
+by default until the owner explicitly returns to local-first work. The local dev
+server stays off; optional tools/profiles remain available. A source push alone
+does not change a running app: complete the actual Sites deployment and signed,
+notarized desktop publication. Retire the old private AI service only after the
+consolidated release is verified and existing saved jobs have been addressed.
+Repository visibility stays owner-managed.

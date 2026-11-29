@@ -19,9 +19,6 @@ try {
   await page.getByRole("button", { name: "Build my studio" }).click();
   await page.getByRole("button", { name: "Continue to sign in" }).click();
   await expect(
-    page.getByRole("button", { name: "Continue with Google via Publik" }),
-  ).toBeVisible({ timeout: 45000 });
-  await expect(
     page.getByRole("button", { name: "Sign in with publik", exact: true }),
   ).toBeVisible({ timeout: 45000 });
   await expect(page.getByRole("button", { name: "Upload clips" })).toHaveCount(

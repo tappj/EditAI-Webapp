@@ -29,6 +29,13 @@
       "when": 1795074720703,
       "tag": "0003_account_preferences",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1795990924904,
+      "tag": "0004_ai_execution",
+      "breakpoints": true
     }
   ]
 }

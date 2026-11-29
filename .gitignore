@@ -61,6 +61,3 @@ yarn-error.log*
 /public/speech/
 
 /public/ocr/
-
-# Proprietary AI service source belongs only in the private deployment repository.
-/.private-ai/

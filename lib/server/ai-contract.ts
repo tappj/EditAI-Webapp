@@ -14,7 +14,7 @@ export type AiContext = {
   signal: AbortSignal;
 };
 export type AiEngine = {
-  kind: "local" | "remote";
+  kind: "local";
   run: (context: AiContext) => Promise<unknown>;
 };
 
@@ -23,7 +23,7 @@ export function validateAiBody(path: string, body: any) {
   if (!body || typeof body !== "object" || Array.isArray(body))
     throw new ApiError(400, "Invalid AI request.");
   if (path === "ai/chat") {
-    // The service handles the default reference request after validation.
+    // The AI engine handles the default reference request after validation.
     const input = typeof body.prompt === "string" && !body.prompt.trim() && body.reference
       ? { ...body, prompt: "Use this style reference." } : body;
     try { validateChatRequest(input); }

@@ -4262,3 +4262,61 @@ is still running at final recording and is not claimed complete. Local native
 contracts, installer CI and genuine installed acceptance all passed as above.
 The standalone QA Worker was stopped; existing local HMR was left untouched.
 Future ordinary changes remain development-only unless explicitly released.
+
+
+## November 29 — Consolidate AI implementation into the editor (local only)
+
+Owner explicitly reversed the separate private-service architecture and requested
+all AI prompts/logic in the main editor repository. Ported the latest private
+source through 8eb5f6b, including managed temperature-zero editorial calls and
+metadata-only diagnostics, into tracked lib/ai. This is a forward consolidation,
+not a reset to an older editor or AI behavior. Model weights remain served by
+Publik/the selected provider; no weights were fine-tuned or copied.
+
+The existing web backend and Electron main now import the same engine and call
+the provider directly. Removed the remote engine, origin/access-token config and
+remote routing branches. Kept the authenticated desktop envelope endpoint for
+older clients; it executes the same checked-in engine without a remote fallback.
+The extra live service/source checkout was not modified or deleted during this
+local source change. Main-source production cutover still requires an explicit
+release; old private-service job records are not copied by the migration.
+
+Prompts, examples, final review, editor contracts and model regressions are in
+this repository. Stable source IDs and atomic validation remain intact. The
+additive 0004_ai_execution migration adopts legacy checkpoint tables and adds
+account generations. Deletion fences model passes and writes, including the
+race after preflight; completed-stage retries/polls do not repeat inference.
+Fixed-provider requests reject redirects without forwarding credentials. Keys
+remain in existing encrypted server/native stores. Artifact checks now allow
+AI source and main-process code while rejecting environment files, source maps
+and AI instructions in browser/renderer assets. No environment credential was
+read or copied into source. AGENTS.md and current development docs describe the
+owner's new single-repository architecture and retain development-only releases.
+
+Validation: typecheck; 150 unit/model tests; 42 desktop/API contracts; shared web
+and desktop builds; and all 1,018 artifact-boundary files pass. API integration
+fixtures exercise the default engine through summary, chat repair, selection,
+managed sampling, saved-job reuse, personal-key routing, payment errors and
+account deletion. Real Workerd+D1 tests execute that same backend and verify
+provider requests and redirect rejection. These are explicit provider fixtures,
+not fresh paid Publik inference or a new model-quality claim.
+
+Six targeted Chromium and six WebKit cases pass against a fresh production
+Worker: real upload/edit/MP4 export/reopen, chat captions, full onboarding, live
+first-cut progress, unavailable-audio recovery and profile persistence. Initial
+browser attempts could not connect because the QA setup used the generated
+config's missing migrations directory; the existing QA database also lacked a
+migration journal. A fresh isolated .wrangler/ai-consolidation-qa database fixed
+the harness without changing legacy QA data or production. The real development
+database received the additive migration successfully.
+
+A normal unpackaged Electron source launch passes the genuine gate/first
+question with isolated EditAI Desktop Development storage, sandbox/context
+isolation enabled and node integration disabled. The built main process contains
+the checked-in AI engine/diagnostics and no service-access header. No paid AI
+request, production auth bypass, installed-app replacement or release occurred.
+The local web dev server remains available at http://127.0.0.1:5173; its unmocked
+session returns 200/sign_in. Source changes reload there; desktop tests use
+npm run desktop:dev. The separate built QA Worker was stopped after checks.
+The owner will manage repository visibility; no source was pushed, no access
+setting changed, and no deployment was performed.

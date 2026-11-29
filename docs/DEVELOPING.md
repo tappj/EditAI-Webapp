@@ -55,8 +55,9 @@ desktop bootstrap resource supports source installations. Update installation
 is available only in a packaged release. Development telemetry is disabled.
 
 **Local does not mean every external service is a sandbox.** Signed-in AI actions
-still call Publik and the hosted EditAI AI gateway, can use real credits, and may
-store recoverable AI jobs there. Desktop support submissions use the live support
+still call Publik or your configured provider and can use real credits. The
+checked-in AI engine runs in the local web backend or Electron main; recoverable
+jobs are stored with that environment's local project data. Desktop support submissions use the live support
 endpoint. Use test projects and deliberate requests; do not delete a real account
 as a test. Local web dev requests send DNT to suppress engagement telemetry.
 Browser tests use their documented fixtures instead of paid provider calls.
@@ -146,23 +147,48 @@ FFmpeg and other third-party components retain their own licenses, including
 the GPL. See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for the applicable
 notices, full license texts and source/build links.
 
-## AI service boundary
+## Shared AI implementation
 
-The public source contains the editor, media processing, source-word contracts
-and an authenticated AI client. Eva, summaries and automatic editorial decisions
-run on the private EditAI AI service; the implementation is not part of this repo
-or the desktop package. Source builds call the official hosted gateway for AI.
-Manual editing and export remain local.
+The editor and AI implementation now live in this one repository. The owner's
+November 29 instruction replaces the separate private-service structure. Prompts,
+examples, selection/review logic and provider orchestration are in `lib/ai`.
+The web app imports that engine into its existing backend, and desktop imports
+it into Electron main. Both call Publik or the configured personal-key provider
+directly. Neither needs a second EditAI server, source checkout or AI-service
+deployment. There are no AI-service origin/token settings to configure.
 
-The hosted gateway uses runtime secrets `EDITAI_AI_ORIGIN` and
-`EDITAI_AI_SERVICE_TOKEN` for service access. Never put their values into this
-repository, `.openai/hosting.json`, browser assets or desktop configuration.
-Personal OpenAI keys are forwarded over HTTPS for AI requests and used
-transiently by the private service; account/session key storage stays encrypted.
-Deleting EditAI data also removes recoverable AI jobs from the service.
+Use the same development commands above. Web backend changes reload through
+`npm run dev`; desktop changes take effect after `npm run desktop:dev` rebuilds
+and opens the isolated development app. This is real AI code; genuine sign-in,
+consent and provider usage remain required. Test changed decisions with a new AI
+run: completed saved jobs intentionally reuse their accepted result. No fake AI
+responses or authentication bypasses are added to the product.
 
-Run `npm run check:public` after building web and desktop. Release packaging
-checks for private modules, known prompt signatures and source maps. Private
-implementation and provider-specific evaluation cases are maintained separately.
-Historical public Git commits and prior installers remain accessible; this
-boundary protects future releases and does not revoke earlier public copies.
+`lib/ai/engine.ts` handles model calls and the latest managed sampling settings.
+`selection.mjs`, `editorial.mjs` and `final-review.mjs` handle selection and review;
+`chat.mjs` handles Eva's instructions and output contract. The stable source-word
+contracts under `lib/ios` still validate edits atomically. `npm run test:ai` runs
+the model/editorial regressions; `npm run test:desktop` also exercises real Worker
+and SQLite runtimes with isolated provider fixtures. Those fixtures do not prove
+live provider connectivity.
+
+The additive `0004_ai_execution.sql` migration stores checkpoints and account
+request generations in the main app database. It adopts an existing checkpoint
+table without dropping data. Account deletion fences pending writes and prevents
+old requests from recreating data. Real user keys stay encrypted in the existing
+server/native stores; none belongs in Git or browser/renderer assets.
+
+Run `npm run check:public` after building web and desktop. That legacy command
+name now checks the artifact boundary: AI code is allowed in source and Electron
+main, while environment files, production source maps and AI instructions in
+browser/renderer assets fail. The owner will manage GitHub repository visibility;
+local consolidation neither changes access nor uploads the source.
+
+Production cutover remains an explicit release. Keep the existing live private
+service and old clients running until that release is verified. Older desktop
+clients can still use the authenticated `/api/desktop-ai/execute` compatibility
+endpoint on the main web backend, which executes this same local engine. Retiring
+the extra service and its runtime secrets is a separate hosting operation after
+cutover. Existing jobs in the old private service database are not copied by this
+source migration; drain or export those jobs before retiring it. New jobs use
+the main environment's database without a remote fallback.

@@ -18,7 +18,7 @@ Upload your clips, edit with Eva, and export your video in your browser or on Ma
 
 Sign in with publik. For AI features, connect your publik account or use your own OpenAI API key in Settings.
 
-The Mac app is signed and notarized. Editing and export stay on your device. Web and Mac AI editing use the hosted EditAI service. iOS coming soon.
+The Mac app is signed and notarized. Editing and export stay on your device. AI prompts and editing logic live in this repository: web runs them in its backend and Mac runs them in its main process, calling Publik or your configured provider directly. iOS coming soon.
 
 [Development notes](docs/DEVELOPING.md) · [Report a bug](https://github.com/tappj/EditAI-Webapp/issues)
 

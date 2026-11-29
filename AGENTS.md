@@ -8,6 +8,18 @@ Web and desktop are one shared product: a request mentioning either platform app
 
 Read `plan.md` and `docs/VERIFICATION.md` before claiming completion. Tests using fixture authentication do not prove real Publik connectivity. Do not add production authentication bypasses or fake AI responses. Native editing contracts and editorial safety checks live under `lib/ios`; keep stable source word IDs and validate AI edits atomically.
 
+## AI architecture
+
+The owner's November 29 consolidation instruction supersedes the separate private
+AI-service boundary. Keep AI prompts, examples, selection/review logic and tests
+in this repository under `lib/ai` and `tests/ai`. Web executes the shared engine
+in its existing backend; Electron executes it in main. Call Publik or the user's
+chosen supported provider directly. Do not restore a separate AI service, gateway
+origin/token configuration or a second source checkout. Keep credentials outside
+source/renderer assets and preserve consent, account isolation, deletion fencing,
+saved-job reuse and atomic source-word validation. The owner will manage GitHub
+visibility; this change does not authorize publishing or changing repository access.
+
 ## publik API
 - Base URL: https://publikhq.com/api/v1 (OpenAI Chat Completions, Responses, Anthropic Messages).
 - Chat models: publik-fast, publik-balanced, publik-smart only; never a vendor model name on Publik chat.

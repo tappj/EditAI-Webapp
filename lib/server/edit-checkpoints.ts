@@ -1,12 +1,10 @@
-import { ApiError } from "./publik";
-const table =
-  "CREATE TABLE IF NOT EXISTS edit_checkpoints (owner TEXT NOT NULL, job TEXT NOT NULL, step TEXT NOT NULL, input TEXT NOT NULL, state TEXT NOT NULL, result TEXT, updated INTEGER NOT NULL, PRIMARY KEY(owner,job,step))";
+import { ApiError } from "./publik.ts";
+// All tables are owned by versioned migrations.
 export async function editJobStatus(
   db: D1Database,
   owner: string,
   job: string,
 ) {
-  await db.prepare(table).run();
   const row = await db
     .prepare(
       "SELECT state,result,updated FROM edit_checkpoints WHERE owner=? AND job=? AND step='final'",
@@ -35,7 +33,6 @@ export async function editCheckpoint(
   execute: () => Promise<any>,
   retry = false,
 ) {
-  await db.prepare(table).run();
   if (retry)
     await db
       .prepare(
@@ -102,7 +99,6 @@ export async function editCheckpoint(
 }
 
 export async function deleteEditJobs(db: D1Database, owner: string) {
-  await db.prepare(table).run();
   await db
     .prepare("DELETE FROM edit_checkpoints WHERE owner=?")
     .bind(owner)

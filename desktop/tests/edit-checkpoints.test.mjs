@@ -1,11 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { LocalStore } from "../local-store.mjs";
+test("AI migration adopts existing completed checkpoints without deleting saved results", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "editai-checkpoint-migration-"));
+  const store = new LocalStore(dir, []);
+  try {
+    store.database.exec("CREATE TABLE edit_checkpoints (owner TEXT NOT NULL, job TEXT NOT NULL, step TEXT NOT NULL, input TEXT NOT NULL, state TEXT NOT NULL, result TEXT, updated INTEGER NOT NULL, PRIMARY KEY(owner,job,step))");
+    const saved = JSON.stringify({ cuts: [] });
+    store.database.prepare("INSERT INTO edit_checkpoints VALUES (?,?,?,?,?,?,?)")
+      .run("alice", "saved-job", "final", "transcript", "complete", saved, 1);
+    store.database.exec(await readFile("drizzle/0004_ai_execution.sql", "utf8"));
+    assert.equal(store.database.prepare("SELECT result FROM edit_checkpoints WHERE owner=? AND job=?")
+      .get("alice", "saved-job").result, saved);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM ai_owner_epochs").get().n, 0);
+  } finally {
+    store.database.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 test("editing checkpoints isolate owners, poll without inference, and reuse completed stages on explicit retry", async () => {
   const dir = await mkdtemp(join(tmpdir(), "editai-checkpoint-"));
   const path = join(dir, "checkpoints.mjs");
@@ -20,7 +37,7 @@ test("editing checkpoints isolate owners, poll without inference, and reuse comp
   const { editCheckpoint, editJobStatus } = await import(
     pathToFileURL(path).href
   );
-  const store = new LocalStore(join(dir, "data"), []);
+  const store = new LocalStore(join(dir, "data"), [await readFile("drizzle/0004_ai_execution.sql", "utf8")]);
   try {
     let calls = 0,
       release;

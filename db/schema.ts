@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core";
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
   installId: text("install_id").notNull(),
@@ -64,3 +64,18 @@ export const accountPreferences = sqliteTable("account_preferences", {
   avatarPreset: text("avatar_preset").notNull().default("editAI"),
   appearance: text("appearance"),
 });
+
+
+export const aiOwnerEpochs = sqliteTable("ai_owner_epochs", {
+  owner: text("owner").primaryKey(),
+  generation: integer("generation").notNull().default(0),
+});
+export const editCheckpoints = sqliteTable("edit_checkpoints", {
+  owner: text("owner").notNull(),
+  job: text("job").notNull(),
+  step: text("step").notNull(),
+  input: text("input").notNull(),
+  state: text("state").notNull(),
+  result: text("result"),
+  updated: integer("updated").notNull(),
+}, (table) => [primaryKey({ columns: [table.owner, table.job, table.step] })]);

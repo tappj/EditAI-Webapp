@@ -21,6 +21,16 @@ Use Node 24: `npm ci`, `node node_modules/electron/install.js`, `npm run desktop
 
 `PUBLIK_SELF_TEST=1 DO_NOT_TRACK=1 npm run desktop:start` runs the official connectivity self-test. `node desktop/test-live.mjs` drives real sign-in/transcription/chat/export (uses small amounts of authorized AI credits). `EDITAI_RESUME_TEST=1` reuses the latest synthetic captioned project to avoid repeated inference. These are acceptance tools, not production authentication overrides.
 
+## Shared AI development
+
+The AI implementation is checked in under `lib/ai` and runs in Electron main.
+`npm run desktop:dev` rebuilds it with the editor and opens the isolated EditAI Dev
+profile. Prompt and logic changes need no separate EditAI AI-service deployment;
+provider requests still require genuine sign-in, consent and available usage.
+Browser/renderer code does not receive provider credentials. See
+[development](../DEVELOPING.md#shared-ai-implementation) for the web counterpart,
+regressions and production cutover notes.
+
 ## Authentication and Publik
 
 The official TypeScript desktop module runs in main before the editor. Sign-in uses the normal external-browser claim URL, wallet polling and plan/own-key choice. Credentials and the local backend encryption key are encrypted using Electron's async OS safeStorage API; there is no plaintext fallback. Session persistence avoids repeating successful sign-in. Logout forgets the SDK credential and reopens the official gate. The editor cannot access private API keys.

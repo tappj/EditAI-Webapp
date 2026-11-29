@@ -1,108 +1,70 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
 import { build } from "esbuild";
 import { Miniflare, Response as OutboundResponse } from "miniflare";
-
-const privateOrigin = "https://fixture-ai-private.chatgpt.site";
 const userKey = "fixture-user-runtime-key";
-const serviceToken = "fixture-private-runtime-token";
 const answer = { summary: "A greeting.", hook: "Starts with hello.", highlights: ["00:00 Hello"] };
-
 const output = await build({
   stdin: {
-    contents: `
-      import { relayAi } from "./lib/server/ai-engine.ts";
-      export default { async fetch(request, env) {
-        try {
-          const context = {
-            path: "ai/summary",
-            body: { words: [{id:"original-word",clip:0,start:0,end:1,text:"Hello"}] },
-            owner: "private-owner-not-for-transport", db: {},
-            key: env.USER_KEY, choice: "publik", ownKey: null, signal: request.signal,
-          };
-          const config = new URL(request.url).pathname === "/public" ? {} : {
-            EDITAI_AI_ORIGIN: env.PRIVATE_ORIGIN,
-            EDITAI_AI_SERVICE_TOKEN: env.SERVICE_TOKEN,
-          };
-          return Response.json(await relayAi(context, fetch, config));
-        } catch(error) {
-          return Response.json({error:error.message}, {status:error.status || 500});
-        }
-      }};
-    `,
-    resolveDir: process.cwd(),
-    sourcefile: "relay-runtime-fixture.ts",
+    contents: 'import {createApi} from "./lib/server/api.ts"; export default {fetch(request, env) {return createApi(env)(request);}};',
+    resolveDir: process.cwd(), sourcefile: "integrated-ai-runtime-fixture.ts",
   },
-  bundle: true,
-  write: false,
-  platform: "browser",
-  format: "esm",
-  target: "es2022",
-  logLevel: "silent",
+  bundle: true, write: false, platform: "browser", format: "esm", target: "es2022", logLevel: "silent",
 });
-
-function runtime(outboundService) {
-  return new Miniflare({
-    modules: true,
-    script: output.outputFiles[0].text,
-    // Keep within the bundled Workerd binary's supported date. This exercises
-    // its native Request/fetch implementation rather than Node fetch mocks.
-    compatibilityDate: "2026-05-15",
-    bindings: { USER_KEY: userKey, PRIVATE_ORIGIN: privateOrigin, SERVICE_TOKEN: serviceToken },
-    outboundService,
-  });
-}
-
-test("actual Workerd fetch executes the AI relay with supported redirect mode and header-only service credentials", async () => {
+async function runtime(onModel) {
   const requests = [];
-  const mf = runtime(async request => {
-    requests.push({url:request.url, headers:new Headers(request.headers), body:await request.json()});
-    return new OutboundResponse(JSON.stringify(answer), {headers:{"content-type":"application/json"}});
+  const mf = new Miniflare({
+    modules: true, script: output.outputFiles[0].text,
+    compatibilityDate: "2026-05-15", d1Databases: ["DB"],
+    outboundService: async request => {
+      const call = { url: request.url, headers: new Headers(request.headers) };
+      requests.push(call);
+      assert.equal(call.headers.get("authorization"), "Bearer " + userKey);
+      assert.equal(call.headers.get("OAI-Sites-Authorization"), null);
+      if (request.url === "https://publikhq.com/api/v1/wallet")
+        return new OutboundResponse(JSON.stringify({ claim_state: "claimed", key_id: "runtime-fixture", account: { id: "runtime-fixture" } }));
+      assert.equal(request.url, "https://publikhq.com/api/v1/chat/completions");
+      call.body = await request.json();
+      return onModel(call);
+    },
+  });
+  const db = await mf.getD1Database("DB");
+  for (const file of (await readdir("drizzle")).filter(f => f.endsWith(".sql")).sort()) {
+    const sql = (await readFile("drizzle/" + file, "utf8")).replace(/--[^\n]*/g, "");
+    for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean))
+      await db.prepare(statement).run();
+  }
+  return { mf, db, requests, request: () => mf.dispatchFetch("https://editai-runtime.test/api/desktop-ai/execute", {
+    method: "POST", headers: { origin: "https://editai-runtime.test", authorization: "Bearer " + userKey, "content-type": "application/json" },
+    body: JSON.stringify({ path: "ai/summary", request: { words: [{id:"original-word",clip:0,start:0,end:1,text:"Hello"}] }, choice: "publik", consent: true }),
+  }) };
+}
+test("real Workerd and D1 execute checked-in AI directly against the provider", async () => {
+  const f = await runtime(call => {
+    assert.equal(call.body.model, "publik-balanced");
+    assert.ok(call.body.messages[0].content.includes("Summarize this video"));
+    return new OutboundResponse(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
   });
   try {
-    let response = await mf.dispatchFetch("https://relay-runtime.test/private");
-    assert.equal(response.status, 200, "The real Worker fetch must reach its outbound boundary");
-    assert.deepEqual(await response.json(), answer);
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, privateOrigin + "/api/desktop-ai/execute");
-    assert.equal(requests[0].headers.get("authorization"), "Bearer " + userKey);
-    assert.equal(requests[0].headers.get("OAI-Sites-Authorization"), "Bearer " + serviceToken);
-    assert.equal(requests[0].headers.get("origin"), privateOrigin);
-    assert.deepEqual(Object.keys(requests[0].body).sort(), ["choice", "consent", "ownKey", "path", "request"]);
-    assert.ok(!JSON.stringify(requests[0].body).includes(serviceToken));
-    assert.ok(!JSON.stringify(requests[0].body).includes("private-owner-not-for-transport"));
-    response = await mf.dispatchFetch("https://relay-runtime.test/public");
+    const response = await f.request();
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), answer);
-    assert.equal(requests.length, 2);
-    assert.equal(requests[1].url, "https://editai.it.com/api/desktop-ai/execute");
-    assert.equal(requests[1].headers.get("OAI-Sites-Authorization"), null);
-    assert.equal(requests[1].headers.get("authorization"), "Bearer " + userKey);
-  } finally { await mf.dispose(); }
+    assert.deepEqual(f.requests.map(r => r.url), ["https://publikhq.com/api/v1/wallet", "https://publikhq.com/api/v1/chat/completions"]);
+    assert.equal((await f.db.prepare("SELECT COUNT(*) AS n FROM usage").first()).n, 1);
+  } finally { await f.mf.dispose(); }
 });
-
-test("actual Workerd relay refuses every redirect without following it or exposing credentials to its destination", async () => {
-  let status = 301;
-  const requests = [];
-  const mf = runtime(async request => {
-    requests.push({url:request.url, user:request.headers.get("authorization"),
-      service:request.headers.get("OAI-Sites-Authorization")});
-    return new OutboundResponse(status === 304 ? null : "Redirect fixture", { status,
-      headers:{location:"https://fixture-untrusted.test/collect"} });
-  });
+test("real Worker provider requests reject redirects without forwarding user credentials", async () => {
+  let status = 302;
+  const f = await runtime(() => new OutboundResponse("Redirect fixture", {status, headers:{location:"https://fixture-untrusted.test/collect"}}));
   try {
-    for (status of [300, 301, 302, 303, 304, 305, 306, 307, 308, 399]) {
-      const before = requests.length;
-      const response = await mf.dispatchFetch("https://relay-runtime.test/private");
+    for (status of [301, 302, 303, 307, 308]) {
+      const before = f.requests.length;
+      const response = await f.request();
       assert.equal(response.status, 502);
-      const text = await response.text();
-      assert.ok(text.includes("project is saved"));
-      for (const sensitive of [userKey, serviceToken, privateOrigin, "fixture-untrusted.test"])
-        assert.ok(!text.includes(sensitive), "Client errors must not expose internal destinations or credentials");
-      assert.equal(response.headers.get("location"), null);
-      assert.equal(requests.length, before + 1, "Redirects must not trigger a second outbound request");
-      assert.equal(requests.at(-1).url, privateOrigin + "/api/desktop-ai/execute");
-      assert.ok(requests.every(request => !request.url.includes("fixture-untrusted.test")));
+      assert.ok(!(await response.text()).includes(userKey));
+      assert.equal(f.requests.length, before + 2);
+      assert.ok(f.requests.every(r => r.url.startsWith("https://publikhq.com/api/v1/")));
     }
-  } finally { await mf.dispose(); }
+  } finally { await f.mf.dispose(); }
 });

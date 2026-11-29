@@ -52,7 +52,6 @@ test("Publik alignment recovery validates job ownership, caches accepted measure
       Date.now(),
       Date.now() + 60000,
     );
-  const deletedAiOwners = [];
   const api = createApi(
     { DB: store, BUCKET: bucket, SESSION_ENCRYPTION_KEY: secret },
     {
@@ -66,14 +65,7 @@ test("Publik alignment recovery validates job ownership, caches accepted measure
         },
       }),
     },
-    {
-      kind: "local",
-      run: async (context) => {
-        assert.equal(context.path, "ai/delete-data");
-        deletedAiOwners.push(context.owner);
-        return { ok: true };
-      },
-    },
+
   );
   const request = (path, body, method = body ? "POST" : "GET") =>
     api(
@@ -153,7 +145,8 @@ test("Publik alignment recovery validates job ownership, caches accepted measure
     assert.equal(calls, 1, "resume uses saved timing, no repeated inference");
     assert.ok(await bucket.get(owner + "/" + source + ".alignment"));
     assert.equal((await request("account", undefined, "DELETE")).status, 200);
-    assert.deepEqual(deletedAiOwners, [owner]);
+    assert.equal(store.database.prepare("SELECT generation FROM ai_owner_epochs WHERE owner=?").get(owner).generation, 1);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM edit_checkpoints WHERE owner=?").get(owner).n, 0);
     assert.equal(
       await bucket.get(owner + "/" + source + ".alignment"),
       null,

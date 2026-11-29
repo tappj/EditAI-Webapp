@@ -3,18 +3,19 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { LocalStore } from "../local-store.mjs";
+const publicRoot = fileURLToPath(new URL("../../", import.meta.url));
 
-test("personal OpenAI settings encrypt credentials and relay AI while retaining direct transcription without a Publik plan", async () => {
+test("personal OpenAI settings encrypt credentials and route AI without a Publik plan", async () => {
   const directory = await mkdtemp(join(tmpdir(), "editai-own-key-"));
   const modulePath = join(directory, "api.mjs");
   await build({
     stdin: {
       contents:
         'export {createApi} from "./lib/server/api.ts"; export * from "./lib/server/security.ts"; export * as provider from "./lib/server/publik.ts";',
-      resolveDir: process.cwd(),
+      resolveDir: publicRoot,
     },
     outfile: modulePath,
     bundle: true,
@@ -26,10 +27,10 @@ test("personal OpenAI settings encrypt credentials and relay AI while retaining 
     pathToFileURL(modulePath).href
   );
   const migrations = await Promise.all(
-    (await readdir("drizzle"))
+    (await readdir(new URL("../../drizzle/", import.meta.url)))
       .filter((n) => n.endsWith(".sql"))
       .sort()
-      .map((n) => readFile(resolve("drizzle", n), "utf8")),
+      .map((n) => readFile(new URL("../../drizzle/" + n, import.meta.url), "utf8")),
   );
   const store = new LocalStore(join(directory, "data"), migrations);
   const token = crypto.randomUUID(),
@@ -134,33 +135,52 @@ test("personal OpenAI settings encrypt credentials and relay AI while retaining 
       fixtureKey,
     );
     assert.ok(!(await saved.text()).includes(fixtureKey));
+    let chatCalls = 0;
     globalThis.fetch = async (url, init) => {
+      assert.equal(init.headers.authorization, "Bearer " + fixtureKey);
       calls.push(String(url));
       if (String(url).endsWith("/audio/transcriptions")) {
-        assert.equal(init.headers.authorization, "Bearer " + fixtureKey);
         assert.equal(init.body.get("model"), "whisper-1");
-        assert.deepEqual(init.body.getAll("timestamp_granularities[]"), ["word"]);
+        assert.deepEqual(init.body.getAll("timestamp_granularities[]"), [
+          "word",
+        ]);
         return Response.json({
           words: [{ word: "Hello", start: 0, end: 0.5 }],
           segments: [{ text: "Hello", start: 0, end: 0.5 }],
           text: "Hello",
         });
       }
-      assert.equal(String(url), "https://editai.it.com/api/desktop-ai/execute");
-      assert.equal(init.headers.authorization, "Bearer fixture-publik-install");
-      const envelope = JSON.parse(init.body);
-      assert.deepEqual(Object.keys(envelope).sort(), ["choice", "consent", "ownKey", "path", "request"]);
-      assert.equal(envelope.choice, "own_key");
-      assert.equal(envelope.consent, true);
-      assert.equal(envelope.path, "ai/summary");
-      assert.deepEqual(envelope.ownKey, { provider: "openai", key: fixtureKey, model: "gpt-4o-mini" });
-      assert.equal(envelope.request.words[0].id, "source:0");
-      assert.ok(!("messages" in envelope));
-      assert.ok(!("response_format" in envelope));
+      assert.equal(JSON.parse(init.body).model, "gpt-4o-mini");
+      if (++chatCalls === 1)
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "length",
+              message: {
+                content: null,
+                reasoning: "Fixture reasoning, never an answer",
+              },
+            },
+          ],
+        });
+      assert.equal(JSON.parse(init.body).max_tokens, 16384);
       return Response.json({
-        summary: "A greeting.",
-        hook: "A clear opening.",
-        highlights: ["00:00 Greeting"],
+        choices: [
+          {
+            message: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    summary: "A greeting.",
+                    hook: "A clear opening.",
+                    highlights: ["00:00 Greeting"],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
       });
     };
     const summary = await request("ai/summary", {
@@ -180,15 +200,12 @@ test("personal OpenAI settings encrypt credentials and relay AI while retaining 
       { text: "Hello", start: 0, end: 0.5 },
     ]);
     assert.deepEqual(calls, [
-      "https://editai.it.com/api/desktop-ai/execute",
+      "https://api.openai.com/v1/chat/completions",
+      "https://api.openai.com/v1/chat/completions",
       "https://api.openai.com/v1/audio/transcriptions",
     ]);
-    globalThis.fetch = async (url) => {
-      assert.equal(String(url), "https://editai.it.com/api/desktop-ai/execute");
-      return Response.json(
-        { error: "The AI provider took too long to respond. Your project is saved." },
-        { status: 504 },
-      );
+    globalThis.fetch = async () => {
+      throw new DOMException("Provider timeout", "TimeoutError");
     };
     const timeout = await request("ai/summary", {
       words: [{ id: "source:0", clip: 0, start: 0, end: 0.5, text: "Hello" }],
@@ -202,7 +219,7 @@ test("personal OpenAI settings encrypt credentials and relay AI while retaining 
     assert.equal((await request("ai/summary", { words: [] })).status, 403);
     claimed = false;
     assert.equal((await request("ai/summary", { words: [] })).status, 401);
-    assert.equal(calls.length, 2, "an unclaimed session must not call AI");
+    assert.equal(calls.length, 3, "an unclaimed session must not call AI");
   } finally {
     globalThis.fetch = originalFetch;
     store.database.close();

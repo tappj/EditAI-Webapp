@@ -20,19 +20,20 @@ async function file(root: string, path: string, text: string) {
   await mkdir(join(full, ".."), { recursive: true });
   await writeFile(full, text);
 }
-test("release guard checks staged private source without printing its contents", async () => {
+test("artifact guard permits checked-in AI logic while rejecting tracked environment files", async () => {
   await fixture(async (root) => {
     await file(root, "editor.mjs", "export const validate = () => true;");
     execFileSync("git", ["-C", root, "add", "."]);
     assert.equal((await checkPublicBoundary(root, "tracked")).ok, true);
     const confidential = "You are EditAI, a precise " + "video editing assistant";
-    await file(root, "hidden.mjs", `const data = ${JSON.stringify(confidential)};`);
-    await file(root, ".private-ai/engine.mjs", "export const execute = () => {};");
+    await file(root, "lib/ai/engine.mjs", `const data = ${JSON.stringify(confidential)};`);
+    execFileSync("git", ["-C", root, "add", "."]);
+    assert.equal((await checkPublicBoundary(root, "tracked")).ok, true);
+    await file(root, ".dev.vars", "FIXTURE_CONFIGURATION=fixture-only");
     execFileSync("git", ["-C", root, "add", "."]);
     const result = await checkPublicBoundary(root, "tracked");
     assert.equal(result.ok, false);
-    assert.ok(result.failures.some((f) => f.rule === "private-module"));
-    assert.ok(result.failures.some((f) => f.rule === "private-prompt-eva"));
+    assert.ok(result.failures.some((f) => f.rule === "environment-file"));
     assert.ok(!JSON.stringify(result).includes(confidential));
   });
 });
@@ -63,6 +64,17 @@ test("browser guard requires client entry and scans emitted JavaScript", async (
     await file(root, "dist/client/_next/assets/app.js", "const leaked = 'Review ONLY the flagged " + "local retakes';");
     const result = await checkPublicBoundary(root, "browser");
     assert.equal(result.ok, false);
-    assert.ok(result.failures.some((f) => f.rule === "private-prompt-retake-review"));
+    assert.ok(result.failures.some((f) => f.rule === "renderer-ai-prompt-retake-review"));
+  });
+});
+
+test("desktop includes AI in main while keeping model instructions out of its renderer", async () => {
+  await fixture(async (root) => {
+    const instructions = "You are EditAI's editor " + "for videos";
+    await file(root, "desktop/dist/main.mjs", `const prompt = ${JSON.stringify(instructions)};`);
+    await file(root, "desktop/dist/renderer/app.js", "const editor = true;");
+    assert.equal((await checkPublicBoundary(root, "desktop")).ok, true);
+    await file(root, "desktop/dist/renderer/app.js", `const prompt = ${JSON.stringify(instructions)};`);
+    assert.equal((await checkPublicBoundary(root, "desktop")).ok, false);
   });
 });

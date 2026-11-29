@@ -3,7 +3,7 @@ import { lstat, readFile, readdir } from "node:fs/promises";
 import { resolve, relative, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// These are detection signatures, not a copy of the proprietary instructions.
+// AI instructions belong in the backend/main process, never renderer assets.
 // Split literals keep this checker from matching its own tracked source.
 const promptMarkers = [
   ["eva", "You are EditAI, a precise " + "video editing assistant"],
@@ -13,11 +13,6 @@ const promptMarkers = [
   ["reference", "REFERENCE MATCHING — " + "TWO PRIORITIES:"],
   ["reference-examples", "REFERENCE OUTPUT " + "EXAMPLES:"],
 ].map(([name, text]) => [name, Buffer.from(text)]);
-const privateModules = new Set([
-  "lib/ios/" + "selection.mjs",
-  "lib/ios/" + "editorial.mjs",
-  "lib/ios/" + "reference-scripts.mjs",
-]);
 const promptExports = new RegExp(
   "export\\s+(?:const|function)\\s+(?:" +
     ["instructionsFor" + "Chat", "chat" + "Instructions", "reference" + "Instructions", "selection" + "Instructions", "selectionReview" + "Instructions", "refinement" + "Instructions", "audit" + "Instructions"].join("|") +
@@ -33,7 +28,6 @@ export async function checkPublicBoundary(root, mode = "tracked") {
   let scanned = 0;
   const fail = (path, rule) => failures.push({ path, rule });
   const name = (path) => relative(root, path).split("\\").join("/");
-  const privatePath = (path) => /(^|\/)\.private-ai(?:\/|$)/.test(path);
 
   async function inspect(path, artifact) {
     const display = name(path);
@@ -46,10 +40,6 @@ export async function checkPublicBoundary(root, mode = "tracked") {
     }
     if (metadata.isSymbolicLink() || !metadata.isFile()) {
       fail(display, "non-regular-file");
-      return;
-    }
-    if (privatePath(display) || privateModules.has(display)) {
-      fail(display, "private-module");
       return;
     }
     if (/(^|\/)\.env(?:\.|$)|(^|\/)\.dev\.vars(?:\.|$)/.test(display)) {
@@ -66,11 +56,12 @@ export async function checkPublicBoundary(root, mode = "tracked") {
       return;
     }
     scanned++;
-    for (const [label, marker] of promptMarkers)
-      if (bytes.includes(marker)) fail(display, "private-prompt-" + label);
+    const renderer = display.startsWith("dist/client/") || display.startsWith("desktop/dist/renderer/");
+    if (renderer) for (const [label, marker] of promptMarkers)
+      if (bytes.includes(marker)) fail(display, "renderer-ai-prompt-" + label);
     if (/\.(?:[cm]?[jt]sx?|json|map)$/i.test(display)) {
       const text = bytes.toString("utf8");
-      if (promptExports.test(text)) fail(display, "private-prompt-export");
+      if (renderer && promptExports.test(text)) fail(display, "renderer-ai-prompt-export");
       // An inline source map is just as publishable as a separate map file.
       if (artifact && /sourceMappingURL\s*=\s*data:/i.test(text))
         fail(display, "inline-production-source-map");
@@ -93,9 +84,7 @@ export async function checkPublicBoundary(root, mode = "tracked") {
     if (!entries.length) fail(name(directory), "build-directory-empty");
     for (const entry of entries) {
       const path = join(directory, entry.name);
-      if (privatePath(name(path))) {
-        fail(name(path), "private-module");
-      } else if (entry.isDirectory()) {
+      if (entry.isDirectory()) {
         await tree(path);
       } else {
         await inspect(path, true);
@@ -155,7 +144,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = await checkPublicBoundary(process.cwd(), mode);
     for (const failure of result.failures)
       process.stderr.write(`${failure.path}: ${failure.rule}\n`);
-    process.stdout.write(`Public boundary ${result.ok ? "passed" : "FAILED"}: ${mode}, ${result.scanned} files checked.\n`);
+    process.stdout.write(`Artifact boundary ${result.ok ? "passed" : "FAILED"}: ${mode}, ${result.scanned} files checked.\n`);
     process.exitCode = result.ok ? 0 : 1;
   }
 }

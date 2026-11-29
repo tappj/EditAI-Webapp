@@ -2944,3 +2944,19 @@ is still running at final recording and is not claimed complete. Local native
 contracts, installer CI and genuine installed acceptance all passed as above.
 The standalone QA Worker was stopped; existing local HMR was left untouched.
 Future ordinary changes remain development-only unless explicitly released.
+
+
+## November 29 — Owner-requested single-repository AI architecture
+
+Move the latest private AI implementation (8eb5f6b) into tracked lib/ai, including
+all prompts/examples, final review, current sampling settings and model tests.
+The web backend and Electron main execute it directly against the provider.
+Remove the separate-service relay/configuration, preserve older native request
+compatibility and add local checkpoint/deletion-generation migration 0004.
+Update docs and artifact checks for checked-in AI while keeping keys out of source
+and renderers. Typecheck, 150 unit/model tests, 42 desktop contracts, both builds,
+1,018 artifact checks and six cases per Chromium/WebKit pass. A genuine isolated
+EditAI Dev startup and local web gate pass; no paid provider inference is claimed.
+The local web dev server is running at http://127.0.0.1:5173. See verification for
+fixture boundaries and old-service cutover/job-history limits. Local commit only;
+GitHub visibility, hosted services and installed/public Mac remain unchanged.

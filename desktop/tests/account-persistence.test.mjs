@@ -29,6 +29,7 @@ test("sign-out revokes active sessions; explicit verified resume retains consent
       "0001_massive_expediter.sql",
       "0002_optimal_the_anarchist.sql",
       "0003_account_preferences.sql",
+      "0004_ai_execution.sql",
     ].map((f) => readFile("drizzle/" + f, "utf8")),
   );
   const store = new LocalStore(join(dir, "data"), migrations);
@@ -73,7 +74,6 @@ test("sign-out revokes active sessions; explicit verified resume retains consent
       Date.now(),
       Date.now() + 86400000,
     );
-  const deletedAiOwners = [];
   const api = createApi(
     {
       DB: store,
@@ -81,14 +81,7 @@ test("sign-out revokes active sessions; explicit verified resume retains consent
       SESSION_ENCRYPTION_KEY: secret,
     },
     provider,
-    {
-      kind: "local",
-      run: async (context) => {
-        assert.equal(context.path, "ai/delete-data");
-        deletedAiOwners.push(context.owner);
-        return { ok: true };
-      },
-    },
+
   );
   let jar = new Map([["editai_session", active]]);
   async function request(path, body, method, cookies = jar) {
@@ -322,7 +315,8 @@ test("sign-out revokes active sessions; explicit verified resume retains consent
         Date.now() + 86400000,
       );
     assert.equal((await request("account", undefined, "DELETE")).status, 200);
-    assert.deepEqual(deletedAiOwners, [deletedOwner]);
+    assert.equal(store.database.prepare("SELECT generation FROM ai_owner_epochs WHERE owner=?").get(deletedOwner).generation, 1);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM edit_checkpoints WHERE owner=?").get(deletedOwner).n, 0);
     for (const table of [
       "profiles",
       "account_preferences",

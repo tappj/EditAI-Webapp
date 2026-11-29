@@ -1,11 +1,7 @@
 import { SUPPORT_BODY_BYTES } from "../support-attachments";
 import { onboardingDisplayName } from "../editor/profile";
 import * as defaultPublik from "./publik";
-import {
-  editCheckpoint,
-  editJobStatus,
-  deleteEditJobs,
-} from "./edit-checkpoints";
+import { editJobStatus } from "./edit-checkpoints";
 import { sendSupport, supportReport } from "./support";
 
 import {
@@ -16,7 +12,8 @@ import {
   jsonBody,
   limit,
 } from "./security";
-import { createRemoteAiEngine } from "./ai-engine.ts";
+import { aiEngine as defaultAiEngine } from "../ai/engine.ts";
+import { deleteAiOwner } from "../ai/lifecycle.ts";
 import { nativeAiEnvelope, nativeJob, validateAiBody, type AiEngine } from "./ai-contract.ts";
 import { validate } from "../editor/model";
 import {
@@ -32,10 +29,8 @@ export type ApiEnvironment = {
   PUBLIK_APP_TOKEN?: string;
   RESEND_API_KEY?: string;
   SUPPORT_FROM_EMAIL?: string;
-  EDITAI_AI_ORIGIN?: string;
-  EDITAI_AI_SERVICE_TOKEN?: string;
 };
-export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngine: AiEngine = createRemoteAiEngine(env)) {
+export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngine: AiEngine = defaultAiEngine) {
   const {
     ApiError,
     provision,
@@ -303,8 +298,6 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         );
       }
       if (path === "desktop-ai/execute" && req.method === "POST") {
-        if (aiEngine.kind !== "local" && !env.EDITAI_AI_ORIGIN)
-          throw new ApiError(503, "EditAI AI is not configured on this server.");
         const db = env.DB;
         if (!db) throw new ApiError(503, "AI storage is temporarily unavailable.");
         await limit(db, "native-ai-ip:" + await hash(req.headers.get("cf-connecting-ip") || "native"), 150, 60);
@@ -316,23 +309,18 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         const {wallet} = await ensureSignedIn(key, envelope.choice);
         const owner = await hash("publik:" + walletIdentity(wallet).reference);
         if (envelope.path === "ai/delete-data") {
-          if (aiEngine.kind === "remote") return result(await aiEngine.run({path: envelope.path, body: {}, db, owner, key,
-            choice: envelope.choice, ownKey: null, signal: req.signal}));
-          await deleteEditJobs(db, owner);
-          await db.prepare("DELETE FROM usage WHERE owner=?").bind(owner).run();
+          await deleteAiOwner(db, owner);
           return result({ok: true});
         }
         const jobPrefix = await hash("native-ai:" + key);
         if (envelope.path.startsWith("ai/edit-job/")) {
-          if (aiEngine.kind === "remote") return result(await aiEngine.run({path: envelope.path, body: {}, db, owner, key,
-            choice: envelope.choice, ownKey: null, signal: req.signal}));
           return result(await editJobStatus(db, owner,
             await nativeJob(jobPrefix, envelope.path.slice("ai/edit-job/".length))));
         }
         await limit(db, "ai:" + owner, 30, 3600);
         validateAiBody(envelope.path, envelope.request);
         const body = {...envelope.request};
-        if (aiEngine.kind === "local" && typeof body.jobId === "string") body.jobId = await nativeJob(jobPrefix, body.jobId);
+        if (typeof body.jobId === "string") body.jobId = await nativeJob(jobPrefix, body.jobId);
         return result(await aiEngine.run({path: envelope.path, body, db, owner, key,
           choice: envelope.choice, ownKey: envelope.ownKey, signal: req.signal}));
       }
@@ -753,9 +741,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         return result({ ok: true });
       }
       if (path === "account" && req.method === "DELETE") {
-        await aiEngine.run({path: "ai/delete-data", body: {}, db, owner, key,
-          choice: s.choice, ownKey: null, signal: req.signal});
-        await deleteEditJobs(db, owner);
+        await deleteAiOwner(db, owner);
         const rows = await db
           .prepare("SELECT id FROM assets WHERE owner=?")
           .bind(owner)
@@ -1311,10 +1297,6 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         const job = path.slice("ai/edit-job/".length);
         if (!/^[a-zA-Z0-9:_-]{1,128}$/.test(job))
           throw new ApiError(400, "Invalid saved edit.");
-        if (aiEngine.kind === "remote") {
-          return result(await aiEngine.run({path, body: {}, db, owner, key,
-            choice: s.choice, ownKey: null, signal: req.signal}));
-        }
         return result(await editJobStatus(db, owner, job));
       }
       if (path.startsWith("ai/") && req.method === "POST") {

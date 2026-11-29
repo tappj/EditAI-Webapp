@@ -14,7 +14,7 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts tests/ai/*.test.*",
     "test:e2e": "playwright test",
     "desktop:build": "node scripts/build-desktop.mjs",
     "desktop:start": "electron desktop/dist",
@@ -24,7 +24,8 @@
     "test:desktop": "node --experimental-strip-types --test desktop/tests/*.test.mjs",
     "desktop:native": "sh scripts/build-native-macos.sh",
     "desktop:publish": "node scripts/publish-desktop-release.mjs",
-    "check:public": "node scripts/check-public-boundary.mjs all"
+    "check:public": "node scripts/check-public-boundary.mjs all",
+    "test:ai": "node --experimental-strip-types --test tests/ai/*.test.*"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

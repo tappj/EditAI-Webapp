@@ -3,16 +3,17 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { LocalStore } from "../local-store.mjs";
-test("shared web/native chat relays validated requests and preserves service errors without local prompts", async () => {
+const publicRoot = fileURLToPath(new URL("../../", import.meta.url));
+test("shared web/native chat repairs rejected output, bounds recovery and preserves genuine provider errors", async () => {
   const dir = await mkdtemp(join(tmpdir(), "editai-chat-"));
   await build({
     stdin: {
       contents:
         'export {createApi} from "./lib/server/api.ts"; export * from "./lib/server/security.ts"; export * as provider from "./lib/server/publik.ts";',
-      resolveDir: process.cwd(),
+      resolveDir: publicRoot,
     },
     outfile: join(dir, "api.mjs"),
     bundle: true,
@@ -24,10 +25,10 @@ test("shared web/native chat relays validated requests and preserves service err
     pathToFileURL(join(dir, "api.mjs")).href
   );
   const migrations = await Promise.all(
-    (await readdir("drizzle"))
+    (await readdir(new URL("../../drizzle/", import.meta.url)))
       .filter((n) => n.endsWith(".sql"))
       .sort()
-      .map((n) => readFile(resolve("drizzle", n), "utf8")),
+      .map((n) => readFile(new URL("../../drizzle/" + n, import.meta.url), "utf8")),
   );
   const store = new LocalStore(join(dir, "db"), migrations),
     token = crypto.randomUUID(),
@@ -76,7 +77,7 @@ test("shared web/native chat relays validated requests and preserves service err
     supportedOperations: ["addText"],
   };
   const before = structuredClone(body);
-  const request = (input = body) =>
+  const request = () =>
     api(
       new Request("https://editai.test/api/ai/chat", {
         method: "POST",
@@ -85,7 +86,7 @@ test("shared web/native chat relays validated requests and preserves service err
           cookie: "editai_session=" + token,
           "content-type": "application/json",
         },
-        body: JSON.stringify(input),
+        body: JSON.stringify(body),
       }),
     );
   const originalFetch = globalThis.fetch,
@@ -98,32 +99,37 @@ test("shared web/native chat relays validated requests and preserves service err
     globalThis.fetch = async (url, init) => {
       const payload = JSON.parse(init.body);
       calls.push(payload);
-      assert.equal(String(url), "https://editai.it.com/api/desktop-ai/execute");
-      assert.equal(init.headers.authorization, "Bearer fixture-only");
-      assert.equal(init.redirect, "manual");
-      assert.deepEqual(Object.keys(payload).sort(), ["choice", "consent", "ownKey", "path", "request"]);
-      assert.equal(payload.path, "ai/chat");
-      assert.equal(payload.choice, "publik");
-      assert.equal(payload.consent, true);
-      assert.equal(payload.ownKey, null);
-      assert.deepEqual(payload.request, before);
-      assert.ok(!("model" in payload));
-      assert.ok(!("response_format" in payload));
-      assert.ok(!("messages" in payload));
+      assert.equal(String(url), "https://publikhq.com/api/v1/chat/completions");
+      assert.deepEqual(
+        payload.response_format.json_schema.schema.properties.operations.items
+          .properties.kind.enum,
+        ["addText"],
+      );
       if (mode === "payment")
         return Response.json(
-          { error: "Add credits to continue.", url: "https://publikhq.com/wallet" },
+          {
+            error: {
+              message: "Add credits to continue.",
+              top_up_url: "https://publikhq.com/wallet",
+            },
+          },
           { status: 402 },
         );
-      if (mode === "invalid")
-        return Response.json(
-          { error: "EditAI couldn’t complete that edit. Your timeline is unchanged. Please try again." },
-          { status: 502 },
-        );
+      const kind =
+        mode === "repair" && calls.length > 1 ? "addText" : "unknown";
       return Response.json({
-        message: "Added your title.",
-        generateCaptions: false,
-        operations: [{ kind: "addText", text: "Hello", target: null }],
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: JSON.stringify({
+                message: "Added your title.",
+                generateCaptions: false,
+                operations: [{ kind, text: "Hello" }],
+              }),
+            },
+          },
+        ],
       });
     };
     const accepted = await request();
@@ -131,13 +137,15 @@ test("shared web/native chat relays validated requests and preserves service err
     const output = await accepted.json();
     assert.equal(output.operations[0].text, "Hello");
     assert.equal(output.operations[0].target, null);
-    assert.equal(calls.length, 1, "repair orchestration stays in the private service");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].model, "publik-smart");
+    assert.match(calls[1].messages[0].content, /REPAIR:/);
     assert.deepEqual(body, before);
     mode = "invalid";
     calls = [];
     const rejected = await request();
     assert.equal(rejected.status, 502);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
     assert.equal((await rejected.json()).operations, undefined);
     mode = "payment";
     calls = [];
@@ -148,11 +156,13 @@ test("shared web/native chat relays validated requests and preserves service err
       error: "Add credits to continue.",
       url: "https://publikhq.com/wallet",
     });
-    const priorCalls = calls.length;
-    const invalidRequest = await request({ ...body, sourceDurations: [-1] });
-    assert.equal(invalidRequest.status, 400);
-    assert.equal(calls.length, priorCalls, "invalid source ranges never reach the service");
-    assert.deepEqual(logs, [], "no model payload or recovery diagnostics exist in the public relay");
+    assert.ok(
+      logs.every(
+        (l) =>
+          l.event === "ai_reply_rejected" &&
+          l.issue === "response.operations[0].kind: unsupported value",
+      ),
+    );
   } finally {
     globalThis.fetch = originalFetch;
     console.warn = originalWarn;

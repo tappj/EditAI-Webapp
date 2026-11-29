@@ -1,74 +1,132 @@
-# Developing and releasing EditAI
+# Developing EditAI
 
-Independent web/desktop editor. Live: https://editai.it.com · Source: https://github.com/tappj/EditAI-Webapp/tree/main
+Independent web version of the EditAI iOS video editor. Live: https://editai.it.com · Source: https://github.com/tappj/EditAI-Webapp/tree/main
 
-## Current owner instruction: immediate production
+The original iOS app and older private marketing/waitlist site remain independent. Work on `codex/desktop-migration`. **Development stays local until the owner explicitly requests sharing or releasing it.** The owner's latest November 29 instruction restores local-first development after completing the currently authorized consolidated-AI release, superseding the short-lived immediate-production instruction. `main` is reserved for released source; preserve remote history and never force-push.
 
-The owner's November 29 instruction supersedes the November 27 local-only rule.
-Until the owner explicitly returns to local-first development after users arrive,
-work directly on `main`, commit/push completed changes and publish the verified
-website plus matching signed/notarized desktop update. Routine changes already
-have release authorization; do not ask for it again or stop at a GitHub push.
-Preserve history and never force-push. The iOS and older marketing projects remain
-independent and must not be modified.
+## Everyday development
 
-The persistent local development server is off. Do not start it by default or
-use a separate development checkout. Keep the optional tooling and isolated
-profiles available for the future. Temporary test servers and fixture data are
-allowed for verification and should be stopped when checks finish.
+Think of your laptop as a workshop and production as the shop customers visit.
+Saving files changes your workshop. A Git commit saves a checkpoint locally.
+Pushing your development branch backs up source to GitHub. Deploying the website
+or publishing a desktop release changes what customers can use. These are separate
+operations, and you can make frequent checkpoints without releasing anything.
 
-## Normal change and release sequence
-
-1. Fetch `origin`, work on `main` and review the diff. Run `npm run typecheck`,
-   `npm test`, `npm run test:desktop`, `npm run build`, `npm run desktop:build`
-   and `npm run check:public`, plus relevant browser checks against a fresh build.
-   Keep provider/account fixture boundaries explicit. Do not add product bypasses.
-2. Commit the tested change and push `main`. A PR is optional, not the default.
-   Main pushes are permitted by the checkout hook; the original privacy/history
-   check still runs. Branch deletion, master and tags require deliberate
-   `EDITAI_ALLOW_RELEASE_PUSH=1` opt-in. Never bypass the privacy/history guard.
-3. Publish the exact tested website source through the existing Sites workflow,
-   retaining its identity, audience, secrets, D1 and R2. A GitHub push alone does
-   not deploy the live website. Verify the actual deployment and hosted flows.
-4. Bump desktop version references together. Build/sign/notarize the Mac app,
-   assemble the branded DMG from its verified signed ZIP, verify installer and
-   updater artifacts, install and exercise the actual app, then publish through
-   the guarded release publisher. Activate only that verified version's download
-   metadata on the website. Windows remains internal QA until separately verified.
-5. Record evidence and limitations in `docs/VERIFICATION.md` and
-   `docs/desktop/VERIFICATION.md`. Complete both web and desktop unless the owner
-   explicitly limits or defers a platform. Keep backend APIs compatible with older
-   installed clients and use backward-compatible migrations. Stop owned temporary
-   servers; do not leave the local dev server running.
-
-A website refresh loads the new deployment. Desktop users choose **File → Check
-for updates…**, approve the download, then restart/install; releases are not
-forced. Installed-to-next-version updater acceptance remains a separate gate
-from installer verification. Keep runtime secrets in hosting/Keychain, never Git,
-frontend assets, screenshots or `.openai/hosting.json`.
-
-## Optional local testing (only when requested)
-
-The workspace remains usable when the owner asks to resume local testing:
+On this checkout, dependencies are already installed. On a fresh clone, run
+`npm ci` first (Node 22.13+, Node 24 recommended), then:
 
 ```sh
-npm ci
 npm run dev:setup
 npm run dev
 ```
 
-The local site runs at http://127.0.0.1:5173 and reloads source changes. It uses
-local D1/R2 under `.wrangler/development`, separate from customer storage and
-`.wrangler/state` QA data. Setup only creates an ignored `.dev.vars` with a fresh
-local encryption key if none exists; it never reads/copies existing credentials.
-Real web sign-in requires a privately configured web-app-scoped PUBLIK_APP_TOKEN.
-Do not bypass the genuine Publik gate. The Sites preview sign-in is separate.
+Open **http://127.0.0.1:5173** for the local website. Saved source changes reload
+there. The command binds to loopback and fails if that port is already occupied.
+Local D1/R2 storage is simulated on your computer, separate from customer data;
+do not enable remote bindings. Setup applies migrations only to the local
+development database under `.wrangler/development`; the built-server QA profile
+under `.wrangler/state` stays separate. Re-run `npm run dev:setup` after pulling
+schema changes. Local IndexedDB belongs to this local browser
+origin. Setup creates an ignored `.dev.vars` with a fresh local encryption key
+only if none exists. It never reads, copies, or overwrites existing credentials.
 
-`npm run desktop:dev` builds and opens **EditAI Dev**, with the isolated
-`EditAI Desktop Development` application-data profile. It does not replace the
-installed release or copy its projects/credentials. Genuine AI calls still use
-the selected provider and real usage; local testing is not an inference sandbox.
-Automated QA disables engagement telemetry and uses documented provider fixtures.
+Real local web sign-in also needs a developer-authorized, web-app-scoped
+`PUBLIK_APP_TOKEN` configured privately in `.dev.vars`. It is deliberately not
+copied from production, and desktop's public bootstrap belongs to the desktop
+app. Without that web configuration, public pages work but real web sign-in
+reports unavailable. Do not bypass it. The development-only Sites sign-in
+emulation is separate from Publik and does not authenticate an EditAI user.
+
+For the desktop version:
+
+```sh
+npm run desktop:dev
+```
+
+This builds the shared editor and opens **EditAI Dev**, without replacing
+`/Applications/EditAI.app`. Re-run after changes; desktop currently rebuilds
+rather than hot reloading. All unpackaged source launches, including
+`npm run desktop:start`, use `EditAI Desktop Development` under the OS application
+data folder. On Mac this is `~/Library/Application Support/EditAI Desktop Development`.
+Projects, local backups, browser storage, and OS-encrypted Publik credentials
+are separate from the installed release. Sign in through the genuine Publik
+gate independently; no production account data is copied. The existing public
+desktop bootstrap resource supports source installations. Update installation
+is available only in a packaged release. Development telemetry is disabled.
+
+**Local does not mean every external service is a sandbox.** Signed-in AI actions
+still call Publik or your configured provider and can use real credits. The
+checked-in AI engine runs in the local web backend or Electron main; recoverable
+jobs are stored with that environment's local project data. Desktop support submissions use the live support
+endpoint. Use test projects and deliberate requests; do not delete a real account
+as a test. Local web dev requests send DNT to suppress engagement telemetry.
+Browser tests use their documented fixtures instead of paid provider calls.
+
+Save a checkpoint whenever it helps; it need not be a large update:
+
+```sh
+git status
+git add <the-files-you-changed>
+git commit -m "Describe the change"
+```
+
+These commands do not upload or release anything. When the owner requests an
+off-device source backup, `git push origin codex/desktop-migration` shares the
+development branch and runs QA without deploying the site or publishing a
+desktop release. Other people with repository access can see pushed source.
+
+Setup installs a checkout-local pre-push guard that rejects pushes to `main`,
+`master`, and release tags, including deletions and multi-ref pushes. It also
+preserves the existing `.git/hooks/pre-push` privacy/history check. Its hook path
+is configured for this worktree only, so older worktrees retain their original
+privacy guard even when they do not contain `.githooks`. Normal pushes
+default to the current branch. Git hooks are an accident-prevention measure;
+they do not replace GitHub branch protection and do not prevent direct Sites
+publishing or GitHub UI actions. Run setup again after cloning. Do not bypass
+the hook during development.
+
+## Deliberate releases
+
+Use small development commits and batch them into a release when ready. A bug
+fix can justify an immediate small release; there is no required update size.
+Only begin this sequence when the owner explicitly asks to release:
+
+1. Review the accumulated changes against current `origin/main`; fetch first,
+   preserve history, and open a pull request from `codex/desktop-migration` to
+   `main`. Run `npm run typecheck`, `npm test`, `npm run build`,
+   `npm run test:desktop`, and `npm run desktop:build`, plus relevant browser
+   acceptance using a freshly started production build. PR QA never publishes.
+2. For an owner-authorized local push to `main` or a release tag, prefix that one
+   command with `EDITAI_ALLOW_RELEASE_PUSH=1`. The existing privacy guard still
+   runs. This technical switch is not release authorization and does not deploy.
+   A reviewed GitHub PR merge is another way to update `main`.
+3. Publish the exact tested web commit through the existing Sites workflow,
+   retaining the Site identity, access, secrets, D1 and R2. A GitHub source push
+   alone does not publish this Site. Verify the resulting deployed version.
+4. For desktop, bump version references together and use the existing signed,
+   notarized release and installed-app acceptance process before publishing
+   GitHub release assets/updater metadata. Do not publish internal QA artifacts.
+   A working Apple notarization profile is required; never claim web/desktop
+   release parity while a binary is deferred. The November 27 release resolved
+   the prior profile deferral and verified the installed Mac app.
+5. Record actual evidence and limits in `docs/VERIFICATION.md` and
+   `docs/desktop/VERIFICATION.md`. Keep backend APIs compatible with installed
+   older desktop clients. Use backward-compatible database migrations so
+   rollback remains possible; reverting code does not undo database changes.
+
+After web deployment, visitors get the new version on a new load or refresh;
+an already open editor can keep its loaded version until reloaded. No download
+or Git pull is required. For this desktop app, users currently choose **File →
+Check for updates…**, approve **Download update**, then **Restart and install**.
+They can also download a verified installer. Updates are not forced and users
+do not run Git commands. The installed-to-next-version updater exercise remains
+an outstanding release acceptance check; configuration alone does not prove it.
+
+Production backend changes can affect existing desktop clients immediately even
+before they install a new app, which is why API compatibility matters.
+A hosted staging environment can be added later for testers, with its own Site,
+database, media bucket, and secrets. This setup uses local development and does
+not create a second hosted service or change production.
 
 ## Architecture and verification
 
@@ -80,7 +138,7 @@ Runtime secrets: `PUBLIK_APP_TOKEN` and a base64 32-byte `SESSION_ENCRYPTION_KEY
 
 Read [feature parity](WEB-PARITY.md), [actual verification and limits](VERIFICATION.md), [domain/cost research](DOMAINS-AND-COSTS.md), and [progress](../plan.md). In particular, accounts whose Publik wallet lacks a public identity use browser-scoped persistence; source backups are optional; browser exports are re-encoded SDR; catalog review and physical camera/Safari checks remain outstanding.
 
-Desktop: shared local Electron editor, native FFmpeg and OS-encrypted Publik credentials. The [signed and notarized macOS arm64 installer](https://github.com/tappj/EditAI-Webapp/releases/download/v0.2.65/EditAI-0.2.65-mac-arm64.dmg) has a rounded macOS app icon and passed installed-app acceptance; macOS 15 or newer is required. See [desktop architecture, benchmarks, release process and remaining limits](desktop/README.md). Windows is still internal QA and has no public installer. [Migration verification and remaining boundaries](desktop/VERIFICATION.md) record the 24 deployed browser checks, real AI workflow, native tests and platform build results.
+Desktop: shared local Electron editor, native FFmpeg and OS-encrypted Publik credentials. The [signed and notarized macOS arm64 installer](https://github.com/tappj/EditAI-Webapp/releases/download/v0.2.66/EditAI-0.2.66-mac-arm64.dmg) has a rounded macOS app icon and passed installed-app acceptance; macOS 15 or newer is required. See [desktop architecture, benchmarks, release process and remaining limits](desktop/README.md). Windows is still internal QA and has no public installer. [Migration verification and remaining boundaries](desktop/VERIFICATION.md) record the 24 deployed browser checks, real AI workflow, native tests and platform build results.
 
 ## License
 
@@ -126,14 +184,15 @@ server/native stores; none belongs in Git or browser/renderer assets.
 Run `npm run check:public` after building web and desktop. That legacy command
 name now checks the artifact boundary: AI code is allowed in source and Electron
 main, while environment files, production source maps and AI instructions in
-browser/renderer assets fail. The owner will manage GitHub repository visibility; do not change access without
-a specific request.
+browser/renderer assets fail. The owner will manage GitHub repository visibility;
+local consolidation neither changes access nor uploads the source.
 
-The current production-first instruction authorizes the consolidation cutover.
-Keep the old private service available until the verified cutover is complete. Older desktop
+The consolidated implementation is being released as the currently authorized
+batch. Future changes require a new explicit release request. Older desktop
 clients can still use the authenticated `/api/desktop-ai/execute` compatibility
-endpoint on the main web backend, which executes this same local engine. Retiring
-the extra service and its runtime secrets is a separate hosting operation after
-cutover. Existing jobs in the old private service database are not copied by this
-source migration; drain or export those jobs before retiring it. New jobs use
-the main environment's database without a remote fallback.
+endpoint on the main web backend, which executes this same local engine. The old
+private AI endpoint has been retired to a 410 response with no model calls; its
+owner-only archive/database is retained. The main website no longer has the old
+service origin/access-token settings. Historical jobs were retained there, not
+copied into the main database. New jobs use the main environment's database
+without a remote fallback.

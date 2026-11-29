@@ -4,15 +4,12 @@ import { resolve, join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 
 const updates = readFileSync(0, "utf8");
-// Main updates are normal under the owner's November 29 production-first rule.
-// Destructive ref changes and release tags still require deliberate opt-in.
 const protectedRefs = updates.split("\n").filter(Boolean).some(line => {
-  const [, localSha, ref] = line.trim().split(/\s+/);
-  return ref === "refs/heads/master" || ref?.startsWith("refs/tags/") ||
-    (ref === "refs/heads/main" && /^0{40}$/.test(localSha));
+  const ref = line.trim().split(/\s+/)[2];
+  return ref === "refs/heads/main" || ref === "refs/heads/master" || ref?.startsWith("refs/tags/");
 });
 if (protectedRefs && process.env.EDITAI_ALLOW_RELEASE_PUSH !== "1") {
-  console.error("Push blocked: branch deletion, master and tags require explicit release opt-in. Main updates are allowed. See docs/DEVELOPING.md.");
+  console.error("Push blocked: main and tags are reserved for explicitly requested releases.\nSave development work on codex/desktop-migration. See docs/DEVELOPING.md.");
   process.exit(1);
 }
 

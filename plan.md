@@ -2973,3 +2973,17 @@ missing desktop AI-schema startup migration by loading all SQL migrations.
 Typecheck, 150 unit/model tests, 43 desktop/native contracts, both builds,
 artifact checks and real isolated startup/schema inspection pass. Development
 source push only; no hosting, installed-app or repository-visibility changes.
+
+
+## November 29 — Finish consolidated production batch, then local-first
+
+Owner's latest instruction supersedes the temporary immediate-production policy:
+finish this release, keep future testing/model edits local until explicitly asked
+to release a batch. Web 210 now runs the checked-in AI engine directly, with old
+service settings removed (runtime revision 5). Genuine old-client compatibility
+and new 0.2.66 desktop/web AI calls pass. Mac 0.2.66 is signed/notarized, installed,
+verified with real export and published. Retired private endpoint returns 410,
+preserving its owner-only archive/database. See verification for actual evidence,
+provider/fixture distinctions and separate pending Mac CI. Final download link
+publication follows. Main stays released source; future work resumes on local
+codex/desktop-migration with the production guard restored.

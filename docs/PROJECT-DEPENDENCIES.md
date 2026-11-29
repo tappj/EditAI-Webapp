@@ -57,13 +57,18 @@ These remain necessary where used, but are not separate EditAI source projects:
   and signing identities. Keep them outside Git. Generated builds, caches,
   personal media and evaluation results stay ignored.
 
-## Current production workflow
+## Current local-first workflow
 
-The owner's later November 29 instruction supersedes the earlier development-only
-rule. Work and push directly on main, then publish verified website/desktop updates
-by default until the owner explicitly returns to local-first work. The local dev
-server stays off; optional tools/profiles remain available. A source push alone
-does not change a running app: complete the actual Sites deployment and signed,
-notarized desktop publication. Retire the old private AI service only after the
-consolidated release is verified and existing saved jobs have been addressed.
-Repository visibility stays owner-managed.
+The owner's latest November 29 instruction is to finish the currently authorized
+production batch, then return to local-first development. Future small changes
+and model experiments remain local on codex/desktop-migration until the owner
+explicitly requests another release. Main remains released source; GitHub's
+default branch is main. Local testing tools and isolated profiles are available.
+A GitHub source push alone never deploys a running app.
+
+The consolidated release removes the separate AI-service dependency. Its old
+owner-only endpoint now returns a 410 retirement response with no model calls;
+the archival Site and database are retained. Current web and desktop AI execute
+from this repository directly against the provider. Older Mac clients can use
+the compatible endpoint on the main website without the retired service.
+Repository visibility remains owner-managed.

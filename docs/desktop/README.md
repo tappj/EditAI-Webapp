@@ -1,9 +1,9 @@
-# EditAI Desktop 0.2.65
+# EditAI Desktop 0.2.66
 
 Primary source: https://github.com/tappj/EditAI-Webapp/tree/codex/desktop-migration
 Web: https://editai-web.givingarmadillo8.chatgpt.site
 Desktop listing: https://publikhq.com/editai-desktop (submitted; held for review).
-macOS arm64 download: https://github.com/tappj/EditAI-Webapp/releases/download/v0.2.65/EditAI-0.2.65-mac-arm64.dmg
+macOS arm64 download: https://github.com/tappj/EditAI-Webapp/releases/download/v0.2.66/EditAI-0.2.66-mac-arm64.dmg
 
 ## Architecture and parity
 

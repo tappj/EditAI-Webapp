@@ -828,3 +828,60 @@ not a live web/desktop release or hosted-service deletion. Previously published
 apps still need a release cutover before the old hosted AI service can be retired.
 The GitHub repository was public when the requested source push was prepared;
 repository visibility was not changed. No force push or old-history merge is used.
+
+
+## November 29 — Consolidated AI production cutover and restored local-first policy
+
+The owner first authorized immediate main/production publication, then explicitly
+revised that instruction: finish this pending batch, afterward return to local
+model/testing work until another release is requested. Main was fast-forwarded
+without history rewriting and set as GitHub's default branch. The persistent
+local dev server was stopped for the requested production operation. The latest
+AGENTS.md/development instructions restore local-first work and main/tag push
+guards after this one authorized release; optional local tooling remains intact.
+
+Public web 210 deployed source bad2946d5c75e876ac2c57a4eb6f891ebf362a4a,
+matching main b7d00bd (tree fbdb92aef34caf18864d3c362877002aa240abad). Runtime
+revision 5 removes only EDITAI_AI_ORIGIN and EDITAI_AI_SERVICE_TOKEN; the genuine
+Publik bootstrap, encryption key and support configuration remain unchanged.
+The default web engine now runs in the main backend and directly calls the
+provider. Six hosted Chromium and six hosted WebKit cases pass for onboarding,
+real upload/edit/MP4 export/reopen, chat captions, progress, audio recovery and
+profile persistence. These browser account/provider boundaries are fixtures.
+
+A separate unmocked installed Mac 0.2.65 check passes genuine authentication and
+summary through its existing relay to the new main backend, establishing older
+client compatibility with the extra service settings removed. Mac 0.2.66 is
+Developer ID signed, Apple notarized, stapled and Gatekeeper accepted. Installer
+CI 46320209106 builds the branded DMG from the exact accepted ZIP. The app, ZIP,
+DMG and installed archive match SHA-256
+4a2bbaff93491ccd25cb1ca779afd6c218ff19d200de2d0eedf15e36bffb418d.
+DMG SHA-256: a21dfb520e490a23309f95de5498d43c33b52ab8d2b25f529c62559696091d9f.
+The previous installed 0.2.65 remains backed up under outputs/release210/mac-before.
+
+Genuine installed 0.2.66 acceptance passes authentication, local speech analysis,
+preview, native/composited export (13.550 seconds), background-window behavior,
+profile, editor/text/motion/workflow checks and normal LaunchServices startup.
+Separate installed Settings and UI fixtures pass and restore genuine preferences/
+session; only owned QA projects are removed, preserving the one-project library.
+Real direct-provider summary, selection and volume chat pass, preserving original
+source-word IDs; a genuine hosted summary also passes from the new app. These
+requests use disclosed synthetic diagnostic text, not provider fixtures, with
+telemetry disabled. The first diagnostic chat was rejected because the harness
+omitted the transport's segment.source field; correcting that test payload passed
+without changing production code or repeating its passed summary/selection calls.
+No new paid transcription or model-weight training occurred.
+
+The retired owner-only AI Site now serves version 7 from
+b3f0e346a1b9284f8d4c82b11a77a372e8ed5616: a 410 service_retired response with
+no provider calls. Its database/archive/access policy are retained, rather than
+deleting the Site resource. All 26 checkpoint rows were inspected read-only before
+retirement; none was recently running. Main web and current desktop have no
+runtime dependency on this archived endpoint. The guarded Mac publisher made
+v0.2.66 public with DMG, ZIP, blockmap, matching native source, updater and hashes.
+
+Typecheck, 150 unit/model tests, 43 local desktop/native/API contracts, both builds
+and artifact checks pass. Current CI 46319799277 has passed web and Windows; its
+separate macOS native-media fixture is still running at this checkpoint and is
+not represented as passing. Installer CI and genuine installed verification are
+separate passing evidence. Final matching download metadata publication follows.

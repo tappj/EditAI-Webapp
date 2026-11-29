@@ -2917,3 +2917,30 @@ and public through the guarded publisher. Genuine installed sign-in/export and
 separate UI fixtures pass; prior installed app is backed up. Web/Windows CI pass;
 macOS CI remains running separately. See docs/VERIFICATION.md for precise
 boundaries. The matching live web publication and hosted checks follow.
+
+
+Eva release completed: public web version 209 is live at https://editai.it.com,
+Site source 65267a54ccfdb630318027c54a26af1177d68261, with runtime-secret revision
+4 preserved. The source tree exactly matches public GitHub main merge c6ca4ed
+(tree 65d5ace4e395db70de6ebfe1f6e8758ef8942dd5). Source history, Site identity,
+audience and D1/R2 bindings were preserved. Five targeted hosted cases pass in
+each of Chromium and WebKit: full onboarding/name save, legacy drafts, continuous
+progress, audio-analysis recovery and caption stage. These provider/account
+fixtures do not prove fresh paid inference. A separate unmocked public session
+returns 200/sign_in and the real live onboarding displays loaded Eva artwork.
+The hydrated header points to the verified 0.2.65 DMG. Its HEAD returns 200 with
+200,952,711 bytes; the public updater manifest returns 200/version 0.2.65.
+The release is public with signed/notarized DMG, ZIP, blockmap, native source and
+checksums, and that matching app is installed and verified on this Mac.
+
+Hosted smoke verification initially hit a reporting-only Response.status typo
+after its gate/artwork/download checks passed; the artifact/updater checks were
+finished separately without creating another provider install. No application
+change or auth bypass was involved. Local smoke evidence/screenshots remain in
+ignored outputs/release208. The older dependency-link packaging checkpoint was
+saved as version 208 but never deployed; version 209 uses the exact public tree.
+Web and Windows CI 46311834856 have passed; its separate macOS native-media job
+is still running at final recording and is not claimed complete. Local native
+contracts, installer CI and genuine installed acceptance all passed as above.
+The standalone QA Worker was stopped; existing local HMR was left untouched.
+Future ordinary changes remain development-only unless explicitly released.

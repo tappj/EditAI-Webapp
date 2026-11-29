@@ -2907,3 +2907,13 @@ Typecheck, 130 unit tests, web/desktop builds and artifact checks pass. Full
 onboarding passes in Chromium/WebKit; responsive checks cover both themes at
 320/390/1440 px. The built desktop gate passes in isolated Electron with fixture
 IPC. See docs/VERIFICATION.md for boundaries. Local checkpoint only; no release.
+
+
+## November 29 — Owner-authorized Eva onboarding publication
+
+Shared Eva onboarding and accumulated measured-audio/progress fixes pass local
+checks. Mac 0.2.65 is signed/notarized, installed from the verified CI-built DMG,
+and public through the guarded publisher. Genuine installed sign-in/export and
+separate UI fixtures pass; prior installed app is backed up. Web/Windows CI pass;
+macOS CI remains running separately. See docs/VERIFICATION.md for precise
+boundaries. The matching live web publication and hosted checks follow.

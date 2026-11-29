@@ -661,3 +661,48 @@ bootstrap check returned 201, and its real wallet returned 200/anonymous, provin
 new-install provisioning remains available without signing in or using paid AI.
 Windows remains internal QA with no public release. CI details:
 https://github.com/tappj/EditAI-Webapp/actions/runs/46117760198
+
+
+## November 29 — Authorized Eva onboarding release, Mac 0.2.65
+
+Owner explicitly authorized live web and desktop publication. Review includes
+Eva onboarding plus the accumulated, previously verified audio-boundary/progress
+fixes and offline held-out noise audit tools. This does not claim a trained
+noise classifier or removal of every mic noise. Version references are aligned
+at 0.2.65; Windows gate QA now checks the current Publik action only.
+
+Typecheck, 130 unit tests, 37 desktop contracts, shared production builds and
+public artifact checks pass. Five targeted onboarding/progress/audio-recovery/
+caption-stage cases pass in each of Chromium and WebKit on a fresh built Worker.
+The responsive harness checks all five questions, loaded artwork, heading focus
+and no horizontal overflow in light/dark at 320/390/1440 px in both engines.
+Those browser authentication/provider boundaries are fixtures.
+
+Mac 0.2.65 is Developer ID signed, Apple notarized, stapled and Gatekeeper
+accepted. Installer CI 46312049975 assembled the branded DMG from the exact
+signed ZIP. The verified DMG and ZIP contain app archive
+786e7002e4091fb341c4214cda051e782eae6e79e406084ea6e442a7f31b9a07.
+DMG SHA-256: 536aa7acf8142c20b5a048925f3fd3c235016589eaad3d8859b67e66f46eeba4.
+Install from that DMG to /Applications/EditAI.app passed signature/staple/
+Gatekeeper and real Publik self-test. Prior 0.2.64 is preserved under ignored
+outputs/release208/mac-before/EditAI.app.
+
+Genuine installed acceptance passes restored authentication, native/composited
+export (13.561 seconds), local speech detection, preview, background-window
+close, editor/motion/text/workflow checks and saved profile. It reports no
+renderer errors and performs no paid AI inference. Settings/language checks
+restore preferences. Separate installed UI fixtures pass all five Eva question
+bubbles and the name bubble with name-input focus, savings, mascot/chat/themes,
+overlay rotation, support and save feedback, then restore the genuine session.
+Only owned QA projects were removed; the closed store was checked for them.
+Normal LaunchServices startup restores the genuine gate and current one-project
+library. Its old assertion named historical sample projects that are no longer
+in the current library; the harness now compares real API IDs with a read-only
+pre-start SQLite snapshot and verifies the corresponding Edits card count.
+
+The guarded publisher made v0.2.65 public with DMG, signed ZIP/blockmap, updater
+manifest, matching native source and checksums. Download metadata selects it.
+Web source publication and hosted acceptance follow. CI 46311834856 has passed
+web and Windows (including the corrected gate); macOS CI remains in its native
+media suite at this checkpoint. This is distinct from the passing local native
+contracts and genuine installed tests, and is not claimed as completed CI.

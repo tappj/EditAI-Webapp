@@ -2987,3 +2987,27 @@ preserving its owner-only archive/database. See verification for actual evidence
 provider/fixture distinctions and separate pending Mac CI. Final download link
 publication follows. Main stays released source; future work resumes on local
 codex/desktop-migration with the production guard restored.
+
+
+Release complete: public web 211 is live at https://editai.it.com from source
+75b7aea72fe1897b8590254eea09f277f44eee0e, matching main 8d039d2 (tree
+e80982e77fa01d2e91b6e179bb131b2c079712b7). Runtime revision 5 is preserved.
+The genuine public gate returns 200/sign_in, Eva artwork loads, and the header
+selects verified Mac 0.2.66. The public DMG returns 200/201,029,522 bytes; the
+updater returns 200/version 0.2.66. A stale expected-version regex in the smoke
+harness was corrected, with the updater check completed separately rather than
+creating another provider install. Public release artifacts and actual installed
+Mac are verified as above. No further production code changes are pending.
+
+Final CI limitation: run 46319799277 completed with web and Windows success but
+macOS failure. Its compositor PNG/audio fixture failed after 995.036 seconds with
+"Native video processing failed"; the aggregate native fixture also failed. This
+is not reported as green CI. The signing host's 43 native/API contracts, actual
+installed/composited/native export and dedicated installer workflow passed. That
+CI-specific media failure remains a follow-up, not a claimed completed fix.
+
+The owner's latest local-first instruction is recorded in AGENTS.md and current
+development docs. Future small changes stay on the local development branch;
+only a later explicit release request publishes another batch. The guard against
+unrequested main/tag pushes is restored. The currently authorized batch is done;
+return the checkout to codex/desktop-migration and make local testing available.

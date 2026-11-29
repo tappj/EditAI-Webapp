@@ -4098,3 +4098,140 @@ bootstrap check returned 201, and its real wallet returned 200/anonymous, provin
 new-install provisioning remains available without signing in or using paid AI.
 Windows remains internal QA with no public release. CI details:
 https://github.com/tappj/EditAI-Webapp/actions/runs/46117760198
+
+
+## November 29 — One-shot quality investigation and local fixes
+
+Remove the visible Estimated progress label while preserving consecutive live
+percentages and the accessible estimate description. Reproduce rejected-take
+phonetic tails left outside transcript boundaries; align those rejected edges
+to measured audio without crossing kept words or independent speech detections.
+Distinguish completed empty VAD from unavailable analysis, and require successful
+audio analysis before automatic first cuts. Failure persists the real transcript
+and uses saved-task recovery without another paid ASR job. Audio version is 8.
+
+Typecheck, 128 unit tests, 37 desktop contracts, shared web/desktop builds and
+public boundary checks pass. Three targeted cases pass in Chromium and WebKit
+on a freshly started built Worker: live progress, unavailable-detector recovery,
+and captions-stage rendering. These browser account/provider boundaries are
+fixtures; no production bypass was added. The actual packaged detector protects
+a 207 ms generated No. at three audio gains. A second real saved recording loses
+no selected words and retains its prior 20.235-second first cut.
+
+Six genuine editorial experiments reused the owner's original 314-word Chirp
+transcript, without new paid ASR. Initial runs selected 66.693, 66.693 and 67.653
+seconds. Replaying the exact plans through the boundary fix removes four of five
+sub-0.3-second fragments and 1.143 seconds per run. Three fresh managed-provider
+runs through a local private-service temperature-zero candidate return identical
+selected words and source intervals at 65.550 seconds. A real native H264/AAC
+review export is 65.567 seconds after frame rounding. Equal-threshold silence
+measurement finds seven >=0.5-second quiet runs in the supplied export and zero
+in the candidate (longest 1.098 ->0.390 seconds). This does not establish cough
+classification or complete editorial correctness. Three unanchored source
+regions still need review; missing captions never authorize their deletion.
+
+See docs/CUT-QUALITY-PLAN.md for the concrete remaining labeling/classifier/ASR
+alignment work and release gates. No model weights were trained. Local private
+changes reduce managed editorial sampling and log only model/status/timing
+metadata, preserving personal-model parameters and completed-job reuse. The
+offline scripts/audit-cut-quality.mjs makes repeated-run comparison reproducible.
+Personal media/transcripts/results remain ignored. No source push, Site deployment,
+desktop release or installed-app replacement was performed. The local HMR server
+is preserved; the separate QA Worker is stopped after verification.
+
+
+## November 29 — Owner labels and generalization guard
+
+The owner identified the residual sound groups as direct microphone wind plus
+coughing, and throat-clearing plus direct microphone wind. These labels and
+approximate source probes are stored with the original media fingerprint under
+ignored outputs/quality-audit-2026-11-29/owner-labels. The case is explicitly
+regression-only and ineligible for training; transformations remain in its single
+recording group. Production contains no source-specific timestamps, words, rules,
+threshold changes or newly trained weights. The plan now requires independent
+recordings/speakers/microphones/environments and splitting before augmentation.
+
+The read-only offline audit accepts optional source-matched noise point probes,
+maps every retained occurrence through timeline speed/repetition, and reports
+status 2 when a confirmed unwanted-noise probe remains. Both labeled probes
+survive in all three saved lower-variance candidates: this known quality gate
+fails, despite the previous silence and fragment improvements. Point probes
+do not assert exact component boundaries or complete event removal.
+
+Frozen pretrained diagnostics on isolated noise and second-recording speech
+crops expose low target-event scores and window-position sensitivity. Twelve
+gain/shift variants are transformations of two recordings, not twelve independent
+examples; positive noise crops still come from only one original. No detector
+threshold was fitted to make this case pass. Typecheck, 130 unit tests, production
+build and all public-boundary checks pass. The two new unit checks cover source
+mismatch, source-to-output retiming/repetition, exclusive ends and no mutation.
+This change adds evaluation tooling/documentation only; no production editor
+behavior, private AI service, installed app or deployment is changed.
+
+
+## November 29 — Eva asks onboarding questions (local only)
+
+Use the existing animated Eva beside a speech bubble for all five setup
+questions and the final name question. A visible Eva label identifies the
+speaker; the first question uses her greeting pose. Share the component between
+web and desktop, retain translated question/instruction text, heading focus,
+answer persistence, navigation and reduced-motion behavior. Compact artwork and
+wrapping keep the bubble within narrow screens; colors follow the active theme.
+
+Typecheck, all 130 current unit tests, production web/desktop builds and public
+artifact boundary checks pass. The full onboarding/sign-in/name-save fixture
+passes in Chromium and WebKit; Chromium also passes legacy-draft recovery.
+An isolated visual harness checks all five questions at 320/390/1440 px in both
+engines and light/dark themes, including loaded Eva artwork, heading focus and
+no horizontal overflow. The actual built desktop gate passes all questions and
+account handoff in sandboxed Electron with isolated storage and a fixture IPC
+bridge. Mobile and desktop screenshots were visually reviewed under ignored
+outputs/eva-onboarding. The harness waits for navigation requests to settle to
+avoid WebKit cancellation errors between reloads. These account/IPC fixtures do
+not establish genuine Publik connectivity; no paid AI request was made.
+Local development only: no push, deployment or installed-app replacement.
+
+
+## November 29 — Authorized Eva onboarding release, Mac 0.2.65
+
+Owner explicitly authorized live web and desktop publication. Review includes
+Eva onboarding plus the accumulated, previously verified audio-boundary/progress
+fixes and offline held-out noise audit tools. This does not claim a trained
+noise classifier or removal of every mic noise. Version references are aligned
+at 0.2.65; Windows gate QA now checks the current Publik action only.
+
+Typecheck, 130 unit tests, 37 desktop contracts, shared production builds and
+public artifact checks pass. Five targeted onboarding/progress/audio-recovery/
+caption-stage cases pass in each of Chromium and WebKit on a fresh built Worker.
+The responsive harness checks all five questions, loaded artwork, heading focus
+and no horizontal overflow in light/dark at 320/390/1440 px in both engines.
+Those browser authentication/provider boundaries are fixtures.
+
+Mac 0.2.65 is Developer ID signed, Apple notarized, stapled and Gatekeeper
+accepted. Installer CI 46312049975 assembled the branded DMG from the exact
+signed ZIP. The verified DMG and ZIP contain app archive
+786e7002e4091fb341c4214cda051e782eae6e79e406084ea6e442a7f31b9a07.
+DMG SHA-256: 536aa7acf8142c20b5a048925f3fd3c235016589eaad3d8859b67e66f46eeba4.
+Install from that DMG to /Applications/EditAI.app passed signature/staple/
+Gatekeeper and real Publik self-test. Prior 0.2.64 is preserved under ignored
+outputs/release208/mac-before/EditAI.app.
+
+Genuine installed acceptance passes restored authentication, native/composited
+export (13.561 seconds), local speech detection, preview, background-window
+close, editor/motion/text/workflow checks and saved profile. It reports no
+renderer errors and performs no paid AI inference. Settings/language checks
+restore preferences. Separate installed UI fixtures pass all five Eva question
+bubbles and the name bubble with name-input focus, savings, mascot/chat/themes,
+overlay rotation, support and save feedback, then restore the genuine session.
+Only owned QA projects were removed; the closed store was checked for them.
+Normal LaunchServices startup restores the genuine gate and current one-project
+library. Its old assertion named historical sample projects that are no longer
+in the current library; the harness now compares real API IDs with a read-only
+pre-start SQLite snapshot and verifies the corresponding Edits card count.
+
+The guarded publisher made v0.2.65 public with DMG, signed ZIP/blockmap, updater
+manifest, matching native source and checksums. Download metadata selects it.
+Web source publication and hosted acceptance follow. CI 46311834856 has passed
+web and Windows (including the corrected gate); macOS CI remains in its native
+media suite at this checkpoint. This is distinct from the passing local native
+contracts and genuine installed tests, and is not claimed as completed CI.

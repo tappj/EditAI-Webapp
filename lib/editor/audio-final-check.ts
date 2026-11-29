@@ -1,6 +1,14 @@
 import type { Document } from "./model.ts";
 
 export type AudioRange = { start: number; end: number };
+/** Never report a finished automatic cut after silently skipping local audio
+ * analysis. The caller persists genuine transcription before this check. */
+export function requireAudioAnalysis(document: Document, version: number) {
+  if (document.quietCutVersion !== version)
+    throw Error(
+      "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.",
+    );
+}
 const valid = (range: AudioRange) =>
   !!range &&
   Number.isFinite(range.start) &&

@@ -204,7 +204,7 @@ import { copyItem, pasteItem, type EditorCopy } from "@/lib/editor/clipboard";
 import { fitLayers, layerAction, type Track } from "@/lib/editor/timeline";
 import { warmSpeechDetector } from "@/lib/editor/speech-regions";
 import { quietPauses, QUIET_CUT_VERSION } from "@/lib/editor/audio-evidence";
-import { recordSpeechRegions } from "@/lib/editor/audio-final-check";
+import { recordSpeechRegions, requireAudioAnalysis } from "@/lib/editor/audio-final-check";
 type Screen =
   | "home"
   | "review"
@@ -1821,6 +1821,7 @@ export default function App({
             activeSignal?.throwIfAborted();
             let edited = transcribed;
             if (p.firstCutTask!.autoCut !== false) {
+              requireAudioAnalysis(transcribed, QUIET_CUT_VERSION);
               setFirstCutStage("cut");
               const taskStatus = await api("ai/edit-job/" + p.firstCutTask.id);
               let plan =

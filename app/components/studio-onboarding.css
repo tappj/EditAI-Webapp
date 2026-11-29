@@ -99,6 +99,66 @@
 .studio-onboarding-instruction {
   text-align: center;
 }
+.onboarding-question {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  align-items: center;
+  gap: 1.25rem;
+}
+.onboarding-question-eva {
+  justify-self: center;
+}
+.onboarding-question-bubble {
+  position: relative;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 1.5rem;
+  background: var(--surface);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.onboarding-question-bubble::before {
+  content: "";
+  position: absolute;
+  top: calc(50% - 7px);
+  left: -8px;
+  width: 14px;
+  height: 14px;
+  border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  transform: rotate(45deg);
+}
+.onboarding-question-speaker {
+  display: block;
+  margin-bottom: 0.4rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.studio-onboarding .onboarding-question h1 {
+  margin: 0;
+  font-size: clamp(1.25rem, 3vw, 1.85rem);
+  line-height: 1.2;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.studio-onboarding .onboarding-question p {
+  margin: 0.6rem 0 0;
+}
+@media (max-width: 580px) {
+  .onboarding-question {
+    grid-template-columns: 68px minmax(0, 1fr);
+    gap: 0.8rem;
+  }
+  .onboarding-question-eva {
+    width: 76px;
+    height: 76px;
+  }
+  .onboarding-question-bubble {
+    padding: 1rem;
+    border-radius: 1.25rem;
+  }
+}
 .studio-onboarding p,
 .studio-account p {
   color: var(--muted);

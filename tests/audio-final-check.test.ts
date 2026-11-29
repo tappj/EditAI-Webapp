@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   finalQuietCuts,
   recordSpeechRegions,
+  requireAudioAnalysis,
   type AudioRange,
 } from "../lib/editor/audio-final-check.ts";
 import {
@@ -13,6 +14,85 @@ import {
   type Document,
 } from "../lib/editor/model.ts";
 import { removeUnusedSource } from "../lib/editor/library.ts";
+
+test("first cuts require completed audio analysis, including on recovery", () => {
+  const doc = fixture();
+  for (const version of [undefined, 0, 7]) {
+    doc.quietCutVersion = version;
+    assert.throws(
+      () => requireAudioAnalysis(doc, 8),
+      /transcript is saved.*Resume editing/,
+    );
+  }
+  doc.quietCutVersion = 8;
+  assert.doesNotThrow(() => requireAudioAnalysis(doc, 8));
+});
+
+test("rejected take edges remove measured phonetic tails instead of preserving speech-shaped micro-clips", () => {
+  const doc = fixture(3);
+  doc.words = [
+    { id: "keep-left", clip: 0, start: 0.1, end: 0.6, text: "Hello." },
+    { id: "reject", clip: 0, start: 1, end: 1.4, text: "Mis-" },
+    { id: "keep-right", clip: 0, start: 2, end: 2.5, text: "Welcome." },
+  ];
+  doc.quietCutVersion = 8;
+  doc.wordAudioBounds = { reject: { start: 0.92, end: 1.48 } };
+  doc.speechRegions = [{ clip: 0, start: 0.9, end: 1.5 }];
+  doc.quietCuts = [
+    { clip: 0, start: 0.7, end: 0.9 },
+    { clip: 0, start: 1.52, end: 1.9 },
+  ];
+  const original = structuredClone(doc);
+  const result = applyAutomaticCuts(doc, [
+    ...doc.quietCuts,
+    { clip: 0, start: 1, end: 1.4 },
+  ]);
+  assert.ok(!result.segments.some((s) => s.start < 1.5 && s.end > 0.9));
+  assert.ok(covers(result, 0.1, 0.6));
+  assert.ok(covers(result, 2, 2.5));
+  assert.deepEqual(result.words, original.words);
+  assert.deepEqual(doc, original);
+});
+
+test("rejected take expansion protects neighboring quiet words and independent ASR omissions", () => {
+  const doc = fixture(3);
+  doc.words = [
+    { id: "short-no", clip: 0, start: 0.55, end: 0.75, text: "No." },
+    { id: "reject", clip: 0, start: 1, end: 1.4, text: "Wrong" },
+    { id: "quiet-word", clip: 0, start: 1.6, end: 1.8, text: "never" },
+  ];
+  doc.quietCutVersion = 8;
+  doc.wordAudioBounds = {
+    "short-no": { start: 0.53, end: 0.89 },
+    reject: { start: 0.8, end: 1.6 },
+    "quiet-word": { start: 1.48, end: 1.82 },
+  };
+  doc.speechRegions = [{ clip: 0, start: 0.91, end: 0.97 }];
+  const result = applyAutomaticCuts(doc, [{ clip: 0, start: 1, end: 1.4 }]);
+  assert.ok(covers(result, 0.53, 0.89));
+  assert.ok(covers(result, 0.91, 0.97));
+  assert.ok(covers(result, 1.48, 1.82));
+  assert.deepEqual(result.words, doc.words);
+});
+
+test("a rejected region's edge padding cannot cross a separate short speech detection", () => {
+  const doc = fixture(3);
+  doc.words.push({id: "rejected", clip: 0, start: 1, end: 1.4, text: "Wrong"});
+  doc.words.sort((a, b) => a.start - b.start);
+  doc.quietCutVersion = 8;
+  doc.wordAudioBounds = {rejected: {start: 0.8, end: 1.6}};
+  doc.speechRegions = [
+    {clip: 0, start: 0.85, end: 0.94},
+    {clip: 0, start: 0.95, end: 1.5},
+    {clip: 0, start: 1.51, end: 1.65},
+  ];
+  for (const regions of [doc.speechRegions, [...doc.speechRegions].reverse()]) {
+    doc.speechRegions = regions;
+    const result = applyAutomaticCuts(doc, [{clip: 0, start: 1, end: 1.4}]);
+    assert.ok(covers(result, 0.85, 0.94));
+    assert.ok(covers(result, 1.51, 1.65));
+  }
+});
 
 function fixture(length = 6) {
   const doc = newDocument();

@@ -32,6 +32,7 @@ import "./studio-onboarding.css";
 import { weeklyVideoEstimate } from "@/lib/editor/time-savings";
 import { EditAIMascot } from "./EditAIMascot";
 import { EditingTimeEstimate } from "./OnboardingMotion";
+import { OnboardingQuestion } from "./OnboardingQuestion";
 
 const draftKey = "editai-studio-onboarding-v1";
 const steps = [
@@ -304,14 +305,16 @@ export function StudioOnboarding({ children }: { children: ReactNode }) {
           </>
         ) : question ? (
           <>
-            <h1 ref={heading} tabIndex={-1}>
-              {uiText(questions[question].title)}
-            </h1>
-            <p className="studio-onboarding-instruction">
-              {question === "niches"
-                ? uiText("Pick every niche that fits your content.")
-                : uiText("Select one.")}
-            </p>
+            <OnboardingQuestion
+              headingRef={heading}
+              title={uiText(questions[question].title)}
+              greeting={question === "role"}
+              instruction={
+                question === "niches"
+                  ? uiText("Pick every niche that fits your content.")
+                  : uiText("Select one.")
+              }
+            />
             <div
               className={
                 question === "niches"

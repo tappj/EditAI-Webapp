@@ -614,16 +614,103 @@ export function applyAutomaticCuts(
     list.push({ ...cut });
     byClip.set(cut.clip, list);
   }
-  const removedWord = (word: Word) =>
-    cuts.some(
-      (c) =>
-        c.clip === word.clip &&
-        c.start <= word.start + 0.001 &&
-        c.end >= word.end - 0.001,
-    );
+  const removedIds = new Set(
+    d.words
+      .filter((word) =>
+        cuts.some(
+          (c) =>
+            c.clip === word.clip &&
+            c.start <= word.start + 0.001 &&
+            c.end >= word.end - 0.001,
+        ),
+      )
+      .map((word) => word.id),
+  );
+  const removedWord = (word: Word) => removedIds.has(word.id);
   const keptWords = d.words.filter(
     (w) => !removedWord(w) && !isNonSpeechMarker(w.text),
   );
+  // Transcript timestamps can stop before the audible end of a rejected take.
+  // Match its edges to locally measured audio, without using a caption gap to
+  // delete independent speech or crossing a retained word's acoustic boundary.
+  if ((d.quietCutVersion ?? 0) >= 5) {
+    for (const [clip, list] of byClip) {
+      const retained = keptWords.filter((w) => w.clip === clip);
+      const rejectedWords = d.words.filter(
+        (w) => w.clip === clip && removedWord(w) && !isNonSpeechMarker(w.text),
+      );
+      const regions = (d.speechRegions || []).filter(
+        (region) => region.clip === clip,
+      );
+      for (const cut of list) {
+        const rejected = rejectedWords.filter(
+          (w) => w.start >= cut.start && w.end <= cut.end,
+        );
+        if (!rejected.length) continue;
+        const first = rejected[0],
+          last = rejected.at(-1)!;
+        const firstBound = d.wordAudioBounds?.[first.id];
+        const lastBound = d.wordAudioBounds?.[last.id];
+        let start =
+          firstBound && Number.isFinite(firstBound.start)
+            ? Math.min(cut.start, Math.max(first.start - 0.2, firstBound.start))
+            : cut.start;
+        let end =
+          lastBound && Number.isFinite(lastBound.end)
+            ? Math.max(cut.end, Math.min(last.end + 0.2, lastBound.end))
+            : cut.end;
+        const takeRegions = new Set(
+          regions.filter(
+            (region) =>
+              rejected.some(
+                (w) => w.start < region.end && w.end > region.start,
+              ) &&
+              !retained.some(
+                (w) => w.start < region.end && w.end > region.start,
+              ),
+          ),
+        );
+        for (const region of takeRegions) {
+          if (region.start <= first.end && region.start >= first.start - 0.2)
+            start = Math.min(start, region.start - 0.03);
+          if (region.end >= last.start && region.end <= last.end + 0.2)
+            end = Math.max(end, region.end + 0.03);
+        }
+        for (const region of regions) {
+          if (!takeRegions.has(region)) {
+            // Untranscribed speech remains independent evidence. An adjacent
+            // rejected take does not authorize absorbing it into the removal.
+            if (region.end <= cut.start) start = Math.max(start, region.end);
+            if (region.start >= cut.end) end = Math.min(end, region.start);
+          }
+        }
+        for (const word of retained) {
+          const bound = d.wordAudioBounds?.[word.id];
+          if (word.end <= cut.start)
+            start = Math.max(
+              start,
+              Math.min(
+                cut.start,
+                Math.max(word.end, bound?.end ?? word.end) + 0.02,
+              ),
+            );
+          if (word.start >= cut.end)
+            end = Math.min(
+              end,
+              Math.max(
+                cut.end,
+                Math.min(word.start, bound?.start ?? word.start) - 0.02,
+              ),
+            );
+        }
+        cut.start = Math.max(0, Math.min(cut.start, start));
+        cut.end = Math.min(
+          d.sources[clip]?.duration ?? cut.end,
+          Math.max(cut.end, end),
+        );
+      }
+    }
+  }
   const normalized = [];
   for (const [clip, list] of byClip) {
     const merged: typeof list = [];

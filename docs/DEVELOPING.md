@@ -149,6 +149,9 @@ notices, full license texts and source/build links.
 
 ## Shared AI implementation
 
+See [project locations and dependencies](PROJECT-DEPENDENCIES.md) for the folder
+audit, preserved historical worktrees and external tools/services.
+
 The editor and AI implementation now live in this one repository. The owner's
 November 29 instruction replaces the separate private-service structure. Prompts,
 examples, selection/review logic and provider orchestration are in `lib/ai`.

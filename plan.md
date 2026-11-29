@@ -2960,3 +2960,16 @@ EditAI Dev startup and local web gate pass; no paid provider inference is claime
 The local web dev server is running at http://127.0.0.1:5173. See verification for
 fixture boundaries and old-service cutover/job-history limits. Local commit only;
 GitHub visibility, hosted services and installed/public Mac remain unchanged.
+
+
+## November 29 — Retired AI-folder cleanup and source push
+
+Owner authorized removal of the obsolete local AI-server checkout and a commit/
+push to tappj/EditAI-Webapp. Removed the clean checkout recoverably to Trash,
+preserved Eva-Support/Deployment, and updated the active local evaluation harness.
+No current desktop-main or web-API source inputs resolve outside EditAI-Web.
+Record the dependency map in docs/PROJECT-DEPENDENCIES.md. Fix the discovered
+missing desktop AI-schema startup migration by loading all SQL migrations.
+Typecheck, 150 unit/model tests, 43 desktop/native contracts, both builds,
+artifact checks and real isolated startup/schema inspection pass. Development
+source push only; no hosting, installed-app or repository-visibility changes.

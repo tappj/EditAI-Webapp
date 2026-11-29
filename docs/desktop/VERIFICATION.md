@@ -791,3 +791,40 @@ session returns 200/sign_in. Source changes reload there; desktop tests use
 npm run desktop:dev. The separate built QA Worker was stopped after checks.
 The owner will manage repository visibility; no source was pushed, no access
 setting changed, and no deployment was performed.
+
+
+## November 29 — Remove retired local AI checkout and authorize source push
+
+Owner requested deleting the obsolete local server folder, preserving other
+workspaces, auditing outside dependencies, then committing/pushing this project
+to tappj/EditAI-Webapp. The clean retired AI checkout was moved from
+EditAI-Local/EditAI-AI-Service to macOS Trash, preserving its Git history/local
+configuration recoverably without reading credential files. Eva-Support and
+Deployment were left intact. The organizer README now identifies them as optional
+historical archives; the active ignored quality-trial harness builds the default
+API from this repository rather than the retired Worker checkout. Its syntax
+check passes. Personal evaluation inputs/results remain ignored and unchanged.
+
+The dependency audit found zero outside-repository source inputs in the desktop
+main build (199 inputs) and main web API build (32 inputs). node_modules is a
+normal local directory. Eva/support implementation, current AI instructions and
+model tests are already checked in here. docs/PROJECT-DEPENDENCIES.md records the
+source map, optional worktrees, generated assets, external providers/tooling,
+OS credential/project storage and production cutover distinction.
+
+The audit caught a consolidation omission: desktop main still used a fixed
+migration list ending at 0003. It now loads all checked-in SQL files in order
+through desktop/migrations.mjs. A regression covers fresh/repeated launches and
+checkpoint preservation. A real isolated EditAI Dev startup confirms that the
+actual bundled startup creates ai_owner_epochs, edit_checkpoints and account
+preferences, with sandbox/context isolation on and Node integration off. Its
+main bundle contains the checked-in AI logic and no private service header.
+
+Typecheck, all 150 unit/model tests, 43 desktop/API/native contracts, shared
+web/desktop builds and artifact checks pass after the cleanup. No fresh paid
+provider inference, production authentication bypass or installed-app change was
+performed. This owner's authorization is for development source commit/push,
+not a live web/desktop release or hosted-service deletion. Previously published
+apps still need a release cutover before the old hosted AI service can be retired.
+The GitHub repository was public when the requested source push was prepared;
+repository visibility was not changed. No force push or old-history merge is used.

@@ -18,6 +18,7 @@ import { Readable } from "node:stream";
 import { randomBytes, randomUUID } from "node:crypto";
 import { prepareMacInstallation } from "./mac-install.mjs";
 import { LocalStore, LocalBucket } from "./local-store.mjs";
+import { loadMigrations } from "./migrations.mjs";
 import { NativeVideo } from "./native-video.mjs";
 import { readVault, writeVault } from "./vault.mjs";
 import * as sdk from "./publik.ts";
@@ -221,14 +222,7 @@ async function startDesktop() {
     await sdk.ensureSignedIn();
     await app.quit();
   } else {
-    const migrations = await Promise.all(
-      [
-        "0000_furry_phil_sheldon.sql",
-        "0001_massive_expediter.sql",
-        "0002_optimal_the_anarchist.sql",
-        "0003_account_preferences.sql",
-      ].map((name) => readFile(join(bundledRoot, "migrations", name), "utf8")),
-    );
+    const migrations = await loadMigrations(join(bundledRoot, "migrations"));
     store = new LocalStore(app.getPath("userData"), migrations);
     if (
       store.database

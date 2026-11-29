@@ -232,9 +232,7 @@ export function UploadFlow({
           >
             <span aria-hidden="true" style={{ width: `${percentage}%` }} />
           </div>
-          <p className="upload-percentage">
-            {percentage}% <span>{uiText("Estimated progress")}</span>
-          </p>
+          <p className="upload-percentage">{percentage}%</p>
           <ul
             className="upload-task-list"
             aria-label={uiText("Creating your first cut")}

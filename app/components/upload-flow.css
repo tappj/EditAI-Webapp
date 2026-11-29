@@ -464,6 +464,5 @@ html:not([data-theme="dark"]) :is(.upload-review, .upload-processing) {
 .upload-activity { width: min(240px, 80%); height: 6px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--blue) 15%, var(--canvas)); margin-top: 20px; }
 .upload-activity > span { display: block; height: 100%; border-radius: inherit; background: var(--action-gradient); transition: width .08s linear; animation: upload-progress-pulse 1.5s ease-in-out infinite alternate; }
 .upload-percentage { margin-top: 9px; font-variant-numeric: tabular-nums; }
-.upload-percentage > span { margin-left: 5px; color: var(--muted); font-size: 11px; }
 @keyframes upload-progress-pulse { to { opacity: .6; } }
 @media (prefers-reduced-motion: reduce) { .upload-activity > span { animation: none; } }

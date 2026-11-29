@@ -7,7 +7,7 @@ import {
   type Word,
 } from "./model";
 import { finalQuietCuts, type AudioRange } from "./audio-final-check.ts";
-export const QUIET_CUT_VERSION = 7;
+export const QUIET_CUT_VERSION = 8;
 // Read our own FFmpeg output (mono, 16-bit PCM WAV), never a guessed source encoding.
 export async function quietPauses(
   audio: Blob,

@@ -5621,7 +5621,7 @@ test("first cut keeps clean monotonic progress and finishes after leaving proces
   await expect(activity).toHaveAttribute("role", "progressbar");
   await expect(activity).toHaveAttribute("aria-valuenow", /^\d+$/);
   await expect(page.locator(".upload-completed-tasks,.upload-elapsed")).toHaveCount(0);
-  await expect(page.locator(".upload-percentage")).toContainText("Estimated progress");
+  await expect(page.locator(".upload-percentage")).toHaveText(/^\d+%$/);
   await page.evaluate(() => {
     const values: number[] = [];
     (window as any).uploadPercentages = values;
@@ -5649,6 +5649,54 @@ test("first cut keeps clean monotonic progress and finishes after leaving proces
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
   await expect(page.locator(".topbar strong")).toHaveText("fixture");
   expect(requests).toBe(1);
+});
+
+test("unavailable local audio analysis saves transcription and retries without declaring a loose first cut ready", async ({ page }) => {
+  await authenticated(page);
+  let transcriptions = 0, edits = 0;
+  let latest: any;
+  await page.route("**/api/projects", r => {
+    if (r.request().method() === "POST") latest = r.request().postDataJSON();
+    return r.fulfill({json: r.request().method() === "GET" ? {projects: []} : {ok: true}});
+  });
+  await page.route("**/api/ai/transcribe", r => {
+    transcriptions++;
+    return r.fulfill({json: {words: [{word: "Hello", start: 0.2, end: 0.6}, {word: "again.", start: 1, end: 1.4}]}});
+  });
+  await page.route("**/api/ai/edit", r => {
+    edits++;
+    return r.fulfill({json: {cuts: []}});
+  });
+  await page.route("**/speech/**", r => r.fulfill({status: 503, body: "Temporarily unavailable"}));
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("button", {name: "Send", exact: true}).click();
+  await expect(page.getByRole("alert")).toContainText("Audio checking could not finish");
+  const savedTask = () => page.evaluate(() => new Promise<any>((resolve, reject) => {
+    const request = indexedDB.open("editai-studio");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const rows = db.transaction("projects").objectStore("projects").getAll();
+      rows.onsuccess = () => { db.close(); resolve(rows.result.sort((a, b) => b.updatedAt - a.updatedAt)[0]); };
+      rows.onerror = () => { db.close(); reject(rows.error); };
+    };
+  }));
+  await expect.poll(async () => (await savedTask())?.firstCutTask?.status).toBe("failed");
+  expect(latest.document.words).toHaveLength(2);
+  expect(latest.document.sources[0].transcribed).toBe(true);
+  expect(latest.document.quietCutVersion).toBe(0);
+  expect(transcriptions).toBe(1);
+  expect(edits).toBe(0);
+  const words = latest.document.words;
+  await page.unroute("**/speech/**");
+  await page.reload();
+  await page.getByRole("button", {name: "Resume editing", exact: true}).click();
+  await expect.poll(async () => (await savedTask())?.firstCutTask?.status, {timeout: 120000}).toBe("complete");
+  expect(latest.document.words).toEqual(words);
+  expect(latest.document.quietCutVersion).toBe(8);
+  expect(transcriptions).toBe(1);
+  expect(edits).toBe(1);
 });
 
 test("reopening the browser recovers a completed automatic edit without another paid submission", async ({

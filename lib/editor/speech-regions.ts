@@ -62,7 +62,9 @@ export function speechRegions(
         regions = [];
       for await (const part of vad.run(samples, rate))
         regions.push({ start: part.start / 1000, end: part.end / 1000 });
-      return regions.length ? regions : null;
+      // Empty is a completed analysis with no detections. Null is reserved for
+      // unavailable analysis so first-cut recovery can distinguish the two.
+      return regions;
     } catch (error) {
       console.warn(
         "Local speech analysis unavailable",

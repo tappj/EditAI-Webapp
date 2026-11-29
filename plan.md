@@ -2827,3 +2827,43 @@ bootstrap check returned 201, and its real wallet returned 200/anonymous, provin
 new-install provisioning remains available without signing in or using paid AI.
 Windows remains internal QA with no public release. CI details:
 https://github.com/tappj/EditAI-Webapp/actions/runs/46117760198
+
+
+## November 29 — One-shot quality investigation and local fixes
+
+Remove the visible Estimated progress label while preserving consecutive live
+percentages and the accessible estimate description. Reproduce rejected-take
+phonetic tails left outside transcript boundaries; align those rejected edges
+to measured audio without crossing kept words or independent speech detections.
+Distinguish completed empty VAD from unavailable analysis, and require successful
+audio analysis before automatic first cuts. Failure persists the real transcript
+and uses saved-task recovery without another paid ASR job. Audio version is 8.
+
+Typecheck, 128 unit tests, 37 desktop contracts, shared web/desktop builds and
+public boundary checks pass. Three targeted cases pass in Chromium and WebKit
+on a freshly started built Worker: live progress, unavailable-detector recovery,
+and captions-stage rendering. These browser account/provider boundaries are
+fixtures; no production bypass was added. The actual packaged detector protects
+a 207 ms generated No. at three audio gains. A second real saved recording loses
+no selected words and retains its prior 20.235-second first cut.
+
+Six genuine editorial experiments reused the owner's original 314-word Chirp
+transcript, without new paid ASR. Initial runs selected 66.693, 66.693 and 67.653
+seconds. Replaying the exact plans through the boundary fix removes four of five
+sub-0.3-second fragments and 1.143 seconds per run. Three fresh managed-provider
+runs through a local private-service temperature-zero candidate return identical
+selected words and source intervals at 65.550 seconds. A real native H264/AAC
+review export is 65.567 seconds after frame rounding. Equal-threshold silence
+measurement finds seven >=0.5-second quiet runs in the supplied export and zero
+in the candidate (longest 1.098 ->0.390 seconds). This does not establish cough
+classification or complete editorial correctness. Three unanchored source
+regions still need review; missing captions never authorize their deletion.
+
+See docs/CUT-QUALITY-PLAN.md for the concrete remaining labeling/classifier/ASR
+alignment work and release gates. No model weights were trained. Local private
+changes reduce managed editorial sampling and log only model/status/timing
+metadata, preserving personal-model parameters and completed-job reuse. The
+offline scripts/audit-cut-quality.mjs makes repeated-run comparison reproducible.
+Personal media/transcripts/results remain ignored. No source push, Site deployment,
+desktop release or installed-app replacement was performed. The local HMR server
+is preserved; the separate QA Worker is stopped after verification.

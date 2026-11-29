@@ -4138,3 +4138,32 @@ offline scripts/audit-cut-quality.mjs makes repeated-run comparison reproducible
 Personal media/transcripts/results remain ignored. No source push, Site deployment,
 desktop release or installed-app replacement was performed. The local HMR server
 is preserved; the separate QA Worker is stopped after verification.
+
+
+## November 29 — Owner labels and generalization guard
+
+The owner identified the residual sound groups as direct microphone wind plus
+coughing, and throat-clearing plus direct microphone wind. These labels and
+approximate source probes are stored with the original media fingerprint under
+ignored outputs/quality-audit-2026-11-29/owner-labels. The case is explicitly
+regression-only and ineligible for training; transformations remain in its single
+recording group. Production contains no source-specific timestamps, words, rules,
+threshold changes or newly trained weights. The plan now requires independent
+recordings/speakers/microphones/environments and splitting before augmentation.
+
+The read-only offline audit accepts optional source-matched noise point probes,
+maps every retained occurrence through timeline speed/repetition, and reports
+status 2 when a confirmed unwanted-noise probe remains. Both labeled probes
+survive in all three saved lower-variance candidates: this known quality gate
+fails, despite the previous silence and fragment improvements. Point probes
+do not assert exact component boundaries or complete event removal.
+
+Frozen pretrained diagnostics on isolated noise and second-recording speech
+crops expose low target-event scores and window-position sensitivity. Twelve
+gain/shift variants are transformations of two recordings, not twelve independent
+examples; positive noise crops still come from only one original. No detector
+threshold was fitted to make this case pass. Typecheck, 130 unit tests, production
+build and all public-boundary checks pass. The two new unit checks cover source
+mismatch, source-to-output retiming/repetition, exclusive ends and no mutation.
+This change adds evaluation tooling/documentation only; no production editor
+behavior, private AI service, installed app or deployment is changed.

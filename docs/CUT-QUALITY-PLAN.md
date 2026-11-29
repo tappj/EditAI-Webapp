@@ -57,11 +57,27 @@ take; that does not demonstrate removal of every cough in other recordings.
 
 ## Remaining acoustic work and release gate
 
+The owner has identified the two primary ambiguous sound groups as direct
+microphone wind followed by coughing, and throat-clearing followed by direct
+microphone wind. They are now confirmed unwanted-noise regression cases, not
+unresolved creator intent. Exact component onsets/offsets were not supplied.
+Personal timestamps and source identity remain in the ignored evaluation corpus.
+
+This recording is **regression-only and ineligible for training**. Any future
+training or threshold selection must use a separate corpus with multiple
+recordings, speakers, microphones, rooms, and examples of each event type.
+Split by recording/speaker/session before augmentation; shifts, gain changes,
+chunks, and repeat model runs of one recording all belong to the same group.
+They never count as independent examples or independent held-out validation.
+Do not select model thresholds against this one recording's failing probes.
+
 1. Label the remaining source events by listening to their original context:
-   cough/throat clear, breath, failed speech, valid quiet word, intentional pause,
-   or uncertain. Record source ranges and corrected keep/remove decisions in the
-   private evaluation corpus. Keep complete recordings together in one split.
-2. Evaluate an explicit cough/throat-clear classifier against those labels and
+   microphone wind/turbulence, cough/throat clear, breath, failed speech, valid
+   quiet word, intentional pause, or uncertain. Preserve the owner's confirmed
+   identities and annotate component boundaries without inventing precision.
+   Record source ranges and corrected keep/remove decisions in the private
+   evaluation corpus. Keep complete recordings together in one split.
+2. Evaluate an explicit microphone-wind/cough/throat-clear classifier against those labels and
    other recordings. VAD answers “speech-like activity,” not “keep this sound.”
    Include speech plosives, laughter, breaths, short replies, music, room noise,
    low gain, and overlapping speech as negative/safety cases. Do not turn VAD
@@ -120,6 +136,34 @@ provides a repeatable offline comparison of selected word IDs, source intervals,
 short fragments and unanchored regions. It never submits provider requests or
 deletes audio. Private provider changes are a locally verified candidate, not an
 update to the hosted AI gateway used by normal local development.
+
+## Follow-up after owner noise labels
+
+The offline audit now accepts `--labels <point-probes.json>`. It checks that the
+labels match the original source IDs, maps every retained occurrence through
+timeline speed/repetition to output time, and exits with status 2 if any known
+unwanted-noise probe survives. It never generates cuts. Point probes do not claim
+precise event boundaries, complete event coverage, or overall speech safety.
+Two source-matched owner-confirmed noise probes survive in each of the three
+saved lower-variance candidates. That is an explicit known failure, regardless
+of the improved duration or silence statistics above.
+
+An additional frozen pretrained sound-classifier diagnostic tested the two
+isolated noise crops and a timed-speech crop from the second recording at two
+gains and two window positions. These are twelve transformations from only two
+recordings, with the positive noises all from one recording. Wind/cough category
+scores on the residual crops remain low, and the first crop's peak speech score
+changes from approximately 0.73 to 0.02 after a 0.24-second shift. Whole-recording
+windows can also include neighboring speech, so the isolated-crop check was
+performed separately. This shows window/context sensitivity on these examples;
+it does not establish general accuracy or support fitting a deletion threshold.
+No weights, classifier thresholds, production prompts, or production cutting
+rules were changed in response to these timestamps.
+
+The owner labels, media fingerprint, frozen scores, and failing reports are
+under ignored `outputs/quality-audit-2026-11-29/owner-labels`. Typecheck and all
+130 unit tests pass, including source-mismatch rejection, retiming/repetition,
+exclusive segment ends, and read-only behavior for the evaluation probes.
 
 ## Why one run can differ from another
 

@@ -253,12 +253,13 @@
   "My OpenAI key": "La mia chiave OpenAI",
   "No matching fonts.": "Nessun carattere corrispondente.",
   "No matching media.": "Nessun media corrispondente.",
+  "New": "Nuovo",
   "No saved edits yet.": "Non hai ancora montaggi salvati.",
   "OUT": "FINE",
   "Official Publik telemetry records genuine app use and can be disabled. It includes no footage, transcripts or prompts. No advertising trackers are installed.": "La telemetria ufficiale Publik registra l’uso effettivo dell’app e può essere disattivata. Non include filmati, trascrizioni o richieste. Non sono installati tracker pubblicitari.",
   "Onboarding progress": "Avanzamento configurazione",
   "One word": "Una parola",
-  "Only apply style to selected text": "Applica lo stile solo al testo selezionato",
+  "Only apply to selected text": "Applica solo al testo selezionato",
   "Opacity": "Opacità",
   "Open EditAI chat": "Apri chat EditAI",
   "Open Publik sign-in": "Apri accesso Publik",
@@ -822,5 +823,12 @@
   "With your permission, EditAI servers process transcripts and reference frames for AI editing and summaries using Publik or your own OpenAI account. Transcription sends extracted audio to your selected provider. AI results may be saved to recover interrupted edits. Your own key is used transiently by the AI service. Provider terms and retention apply. Review edits and captions before sharing.": "Con il tuo consenso, i server di EditAI elaborano trascrizioni e fotogrammi di riferimento per il montaggio IA e i riepiloghi tramite Publik o il tuo account OpenAI. La trascrizione invia l’audio estratto al fornitore selezionato. I risultati IA possono essere salvati per riprendere i montaggi interrotti. Il servizio IA usa la tua chiave solo temporaneamente. Si applicano i termini e le norme sulla conservazione del fornitore. Controlla i montaggi e i sottotitoli prima di condividerli.",
   "is not used for these AI requests. EditAI securely forwards your own key to OpenAI for editing and summaries without storing it on the AI service": "non viene usato per queste richieste IA. EditAI inoltra in modo sicuro la tua chiave a OpenAI per il montaggio e i riepiloghi, senza conservarla nel servizio IA",
   "Estimated progress": "Avanzamento stimato",
-  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.": "Impossibile completare il controllo audio. La trascrizione è salvata. Seleziona Riprendi modifica per riprovare."
+  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.": "Impossibile completare il controllo audio. La trascrizione è salvata. Seleziona Riprendi modifica per riprovare.",
+  "Reuse from another edit": "Riutilizza contenuti da un altro montaggio",
+  "Choose an edit": "Scegli un montaggio",
+  "Already in this edit": "Già in questo montaggio",
+  "Added": "Aggiunto",
+  "Reuse": "Riutilizza",
+  "Reuse {0}": "Riutilizza {0}",
+  "No reusable media in your other edits yet.": "Nessun contenuto riutilizzabile negli altri montaggi."
 }

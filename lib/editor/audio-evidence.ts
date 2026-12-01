@@ -7,7 +7,8 @@ import {
   type Word,
 } from "./model";
 import { finalQuietCuts, type AudioRange } from "./audio-final-check.ts";
-export const QUIET_CUT_VERSION = 8;
+import { detectedThroatClears } from "./throat-clears";
+export const QUIET_CUT_VERSION = 11;
 // Read our own FFmpeg output (mono, 16-bit PCM WAV), never a guessed source encoding.
 export async function quietPauses(
   audio: Blob,
@@ -63,24 +64,53 @@ export async function quietPauses(
       end: w.end - offset,
     }));
   const regions = await speechRegions(samples, rate);
+  const bounds = regions ? wordAudioBounds(samples, rate, local, offset) : undefined;
+  const first = local[0], onset = regions?.[0]?.start;
+  if (offset === 0 && bounds && first && !bounds[first.id] && onset != null &&
+      first.start <= 0.08 && onset - first.start >= 0.3 && first.end - onset >= 0.06) {
+    const rms = (a: number, b: number) => {
+      const left = Math.floor(a * rate), right = Math.min(samples.length, Math.floor(b * rate));
+      let power = 0;
+      for (let i = left; i < right; i++) power += samples[i] ** 2;
+      return Math.sqrt(power / Math.max(1, right - left));
+    };
+    const voice = rms(onset, first.end);
+    if (voice > 0 && rms(0, onset - 0.1) < voice / 8) {
+      bounds[first.id] = { start: onset - 0.09, end: first.end, leadingSpeech: true };
+    }
+  }
   onSpeechAnalyzed?.(
     regions !== null,
-    regions ? wordAudioBounds(samples, rate, local, offset) : undefined,
+    bounds,
     regions?.map((range) => ({
       start: range.start + offset,
       end: range.end + offset,
     })),
   );
+  const timed = local.map((word) => {
+    const measured = bounds?.[word.id];
+    if (!measured) return word;
+    return {
+      ...word,
+      start: measured.leadingSpeech ? measured.start - offset : word.start,
+      end: measured.trailingSpeech ? measured.end - offset : word.end,
+    };
+  });
   const candidates = [
-    ...silenceCuts(samples, rate, local, clip),
+    ...silenceCuts(samples, rate, timed, clip),
     ...(regions
-      ? nonSpeechCuts(samples.length / rate, local, regions, clip)
+      ? nonSpeechCuts(samples.length / rate, timed, regions, clip)
       : []),
   ];
-  return finalQuietCuts(samples.length / rate, candidates, [
-    ...local.filter((word) => !isNonSpeechMarker(word.text)),
+  const spoken = timed.filter((word) => !isNonSpeechMarker(word.text));
+  const quiet = finalQuietCuts(samples.length / rate, candidates, [
+    ...spoken,
     ...(regions || []),
-  ]).map((c) => ({
+  ]);
+  // Isolated event classification supplies independent evidence for a
+  // throat-clear even when the speech activity detector fires on the sound.
+  const nonSpeech = regions ? await detectedThroatClears(samples, rate, spoken, regions) : [];
+  return [...quiet, ...nonSpeech].map((c) => ({
     clip,
     start: c.start + offset,
     end: c.end + offset,

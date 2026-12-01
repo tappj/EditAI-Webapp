@@ -4438,3 +4438,115 @@ development docs. Future small changes stay on the local development branch;
 only a later explicit release request publishes another batch. The guard against
 unrequested main/tag pushes is restored. The currently authorized batch is done;
 return the checkout to codex/desktop-migration and make local testing available.
+
+## Local reliability audit for Auto Cut, Auto Captions and Eva
+
+Auto Cut and Auto Captions take a source through media validation, local save,
+audio extraction, speech recovery, edit planning, caption timing, final local
+save and backup. Eva adds a separate request and reply path that can also invoke
+speech recognition and inspect style references.
+
+| Stage | Failure modes | Behavior |
+| --- | --- | --- |
+| Upload and import | Empty or corrupt files, unsupported codec, audio-only file presented as video, unreadable metadata, too many clips, size or duration limits, native read failure | Validate the group before writing media. Show the reason and clean up unreferenced media from a failed import. Other batch groups can continue. |
+| Local storage and reopen | Quota exceeded, transaction abort, locked or missing storage, missing original or backup, invalid saved timeline or recovery cursor, malformed cloud snapshot | Catch storage and validation failures as editor messages. Keep Send available when starting a task fails. Cloud restoration skips unreadable records and preserves local recovery checkpoints. The speech recovery validator accepts both current and legacy valid offsets. |
+| Audio and transcription | No audio track, silent or non-speech-only audio, decode or local speech analysis unavailable, oversized source or audio section, expired transfer ticket, invalid or missing word timings, incomplete or expired job | Keep originals when speech is absent. Check AI duration eligibility before starting another source. Save accepted checkpoints before showing progress. Reuse known jobs, separate pending from failed, and let an explicit retry recover an expired job. Keep transcripts available if the final local speech check fails. |
+| Account and network | Offline, HTML or invalid JSON returned by a proxy, expired sign-in, disabled consent, changed provider, missing key, 402 credit requirement, rate limit, provider outage or timeout | Keep the user's work and show an in-app error. Keep the provider's 402 message and top-up action. Require the original provider when recovering its existing edit. |
+| Cut and caption application | Missing cut array, stale or reversed word IDs, cross-source cuts, invalid timing or layers, timeline limits, cancelled processing, local save failure | Validate before publishing. Mark the edit complete after the local save succeeds. Preserve the saved draft and transcript when the proposal or commit fails. Cancellation stops the active request and local video-engine initialization. |
+| Eva input and reply | Overlong prompt, unsupported or unreadable reference, stale attachment, malformed replies, unsupported edits or invalid targets, caption requests without usable audio, project switch or save failure | Keep reference attachments scoped to their edit. Validate the reply and the resulting timeline before saving. Restore the draft prompt after a failure or cancellation without repeating it in the next request's history. |
+| Backup and device interruptions | Remote backup failure, browser storage eviction, browser or operating-system termination, lost response after the provider may have accepted a paid job | Local saves do not depend on backup success. Reopening can resume an accepted job when its ID is known. An ambiguous provider acceptance stays reserved to avoid a duplicate paid job. Storage eviction or removal of the only original can still require restoring the source. |
+
+A provider can return valid timings or edits that are editorially wrong. These
+reliability checks exercise recovery, state consistency and error presentation.
+They cannot establish the quality of every edit, the behavior of every codec or
+device, or fresh connectivity with a live AI account.
+
+Verified locally with typecheck, 159 unit tests, 43 desktop contract tests and
+both production builds. Fourteen targeted browser cases passed in each of
+Chromium and WebKit against a fresh built Worker. The Electron fixture used the
+built renderer and preload with real local media storage and native FFmpeg. It
+completed Auto Cut with Auto Captions, recovered from a malformed Eva reply,
+and accepted the same prompt on retry without a renderer exception. Account and
+AI responses were fixtures. The verification used no live paid provider calls.
+
+## Local Eva reference caption sequences and text motion
+
+Compared the supplied 40.353-second colour-tap reference with the earlier Batch 4
+export. The new visual samples preserve both the pale-yellow sans and white
+script captions at detail resolution, plus a six-frame opening strip showing
+the two title lines entering from opposite sides. The supplied reference fit
+within the existing attachment limit with 18 sampled images and 11 selected
+for the provider request.
+
+With fixture authentication and AI replies, Chromium and WebKit applied the
+two-style sequence to the retained transcript in final playback order, including
+a split at a speed boundary, and kept the original source-word IDs. Undo reverted
+the edit in one step. An isolated Electron fixture used the built desktop renderer,
+real preload, local native media and the supplied reference. Its 4.167-second
+480×854 H.264/AAC export showed both caption variants and the opposite horizontal
+title slides. The desktop fixture export is under the ignored
+`outputs/eva-caption-motion/` folder. These results verify sampling, application
+and rendering. A new authenticated Publik result for the supplied reference and
+model-weight training are outside the observed results.
+
+## Local Eva templates and end-of-timeline playback
+
+Compared reference 3.mp4, the previous output and the original b-roll. The new
+reference sampling kept the settled four-box intro, added evidence for short
+later scenes and captured separate OCR geometry for the description and printed
+clock labels. Eva's response contract now carries per-layer reference bounds.
+The shared editor uses those bounds to fit each editable layer's ink, set its
+alignment and reserve its typing width. Printed clock times and timeline seconds
+are separate. Template-only requests skip speech analysis.
+
+The targeted Chromium and WebKit cases passed, including an oversized style
+guess corrected by box fitting, a clipped final cue, a confirmation truncated at
+its semicolon, and playback starting from 0.06 seconds before the timeline end.
+An isolated Electron fixture used the actual reference and b-roll, validated a
+measured reply through the shared contract, saved 14 independent text layers,
+restarted playback from the same near-end position and exported a 9.133-second
+720×1280 H.264/AAC MP4. Inspected the opening and two later frames, including the
+edition placeholder, italic description, time range and separate centered
+activity/clock pairs. The fixture export is `outputs/eva-template/template-test-export.mp4`.
+These checks used fixture authentication and AI replies. A fresh live Publik
+match remains unverified.
+
+## Local Eva template line spacing and manual text placement
+
+The supplied reference exceeded the original JPEG budget path. A resize fallback
+had cropped the bottom and right of frames, making normalized positions
+misleading. Re-encoding now scales the complete original frame. The supplied
+12.141-second reference fit in 18 images under the existing budget. Focused OCR
+also found its bracketed edition label and produced ordered line centers for the
+two-line description.
+
+The fitter uses per-line geometry and glyph measurements to preserve separation.
+When a box is tight, it reduces the type size before compressing the line pitch.
+Manual text dragging and inspector edits target the selected layer. Linked
+caption dragging still moves only the caption layers and their shared default.
+Browser tests cover dragging, snapping, cancellation and undo.
+
+The isolated Mac renderer imported a 12.2-second excerpt of sample 1.mov and the
+user's reference. A measured fixture reply produced 18 editable layers. The
+headline and italic description settled at line-spacing values of -0.20 and -0.14.
+Dragging and undo affected only the selected title. The native export in
+`outputs/eva-layout/alternate-template-test.mp4` is 720×1280 H.264/AAC and runs
+12.233 seconds. Visual review included the opening and later clock pairs. Tests
+used fixture authentication and replies, so live model matching remains
+unverified.
+
+## Local preview recovery for a saved batch edit
+
+The local backup of the reported sample 1.mov was byte-identical to the original.
+An isolated copy of its 15-clip timeline opened with the real HEVC media in
+Chrome, WebKit and the Mac development renderer. Scrubbing produced decoded
+pictures and the player recovered automatically when its current decoder was
+deliberately stalled. The original incident was not observed directly.
+
+Editor updates at the same canvas size retain the last decoded picture. A
+stalled preview gets one fresh decoder automatically. If the retry also fails,
+Retry preview reloads the source through the existing local media and backup
+path at the current playhead. Tests in Chromium and WebKit covered retained
+pixels, automatic and user-triggered recovery, near-end restart, and same-source
+hard cuts with MP4 export. Typecheck, 172 unit tests, 43 desktop tests, and both
+builds passed. The exact-project checks used isolated fixture authentication.

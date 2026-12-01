@@ -8,46 +8,61 @@ import { atTime, duration, cssFilter, textTiming, appearance } from "./model";
 import { ColorRenderer } from "./color";
 let instance: FFmpeg | undefined;
 let loading: Promise<FFmpeg> | undefined;
+let loadController: AbortController | undefined;
 const textSegmenter = new Intl.Segmenter(undefined, {
   granularity: "grapheme",
 });
 export async function ffmpeg() {
   if (instance?.loaded) return instance;
-  if (!loading)
+  if (!loading) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]);
+    loadController = controller;
     loading = (async () => {
       const { FFmpeg } = await import("@ffmpeg/ffmpeg");
+      signal.throwIfAborted();
       const f = new FFmpeg();
-      const chunks = await Promise.all(
-        [1, 2].map(async (i) => {
-          const r = await fetch("/ffmpeg/core-part-" + i + ".bin");
-          if (!r.ok)
-            throw Error(
-              "The video engine could not download. Check your connection and retry.",
-            );
-          return r.arrayBuffer();
-        }),
-      );
-      const wasmURL = URL.createObjectURL(
-        new Blob(chunks, { type: "application/wasm" }),
-      );
       try {
-        await f.load({
-          classWorkerURL: "/ffmpeg/worker.js",
-          coreURL: location.origin + "/ffmpeg/ffmpeg-core.js",
-          wasmURL,
-        });
-      } finally {
-        URL.revokeObjectURL(wasmURL);
+        const chunks = await Promise.all(
+          [1, 2].map(async (i) => {
+            const r = await fetch("/ffmpeg/core-part-" + i + ".bin", { signal });
+            if (!r.ok) throw Error("Video engine download failed.");
+            return r.arrayBuffer();
+          }),
+        );
+        const wasmURL = URL.createObjectURL(
+          new Blob(chunks, { type: "application/wasm" }),
+        );
+        try {
+          signal.throwIfAborted();
+          await f.load({
+            classWorkerURL: "/ffmpeg/worker.js",
+            coreURL: location.origin + "/ffmpeg/ffmpeg-core.js",
+            wasmURL,
+          }, { signal });
+          signal.throwIfAborted();
+        } finally {
+          URL.revokeObjectURL(wasmURL);
+        }
+        instance = f;
+        return f;
+      } catch {
+        f.terminate();
+        controller.signal.throwIfAborted();
+        throw Error("The video engine could not start. Check your connection and try again.");
       }
-      instance = f;
-      return f;
-    })().catch((e) => {
-      loading = undefined;
-      throw e;
+    })().finally(() => {
+      if (loadController === controller) {
+        loadController = undefined;
+        loading = undefined;
+      }
     });
+  }
   return loading;
 }
 export function cancelFFmpeg() {
+  loadController?.abort();
+  loadController = undefined;
   instance?.terminate();
   instance = undefined;
   loading = undefined;
@@ -169,6 +184,7 @@ export async function toMP4(
   }
 }
 export async function probe(file: File): Promise<Source> {
+  if (!file.size) throw Error("This file is empty. Choose another file.");
   if (file.size > 1024 * 1024 * 1024)
     throw Error("Choose media smaller than 1 GB.");
   const kind = file.type.startsWith("audio/")
@@ -178,12 +194,14 @@ export async function probe(file: File): Promise<Source> {
       : "video";
   if (kind === "image") {
     const b = await createImageBitmap(file);
+    const { width, height } = b;
+    b.close();
     return {
       id: crypto.randomUUID(),
       name: file.name,
       duration: 10,
-      width: b.width,
-      height: b.height,
+      width,
+      height,
       kind,
       mime: file.type,
       bytes: file.size,
@@ -214,12 +232,16 @@ export async function probe(file: File): Promise<Source> {
     });
     if (!Number.isFinite(el.duration) || el.duration <= 0 || el.duration > 1800)
       throw Error("Choose a video up to 30 minutes long.");
+    const width = kind === "video" ? (el as HTMLVideoElement).videoWidth : 0;
+    const height = kind === "video" ? (el as HTMLVideoElement).videoHeight : 0;
+    if (kind === "video" && (!width || !height))
+      throw Error("This file has no video track. Choose a video with picture.");
     return {
       id: crypto.randomUUID(),
       name: file.name,
       duration: el.duration,
-      width: kind === "video" ? (el as HTMLVideoElement).videoWidth : 0,
-      height: kind === "video" ? (el as HTMLVideoElement).videoHeight : 0,
+      width,
+      height,
       kind,
       mime: file.type || (kind === "audio" ? "audio/mpeg" : "video/mp4"),
       bytes: file.size,
@@ -270,7 +292,7 @@ function drawText(
     glyphs(text).length,
   );
   ctx.globalAlpha = (t.opacity ?? 1) * motion.opacity;
-  ctx.translate(t.x * w, (t.y + motion.offsetY) * h);
+  ctx.translate((t.x + motion.offsetX) * w, (t.y + motion.offsetY) * h);
   ctx.scale(motion.scale, motion.scale);
   if (motion.blur) ctx.filter = `blur(${(motion.blur * w) / 1080}px)`;
   const { size, contentWidth, lines, fit } = textLayout(ctx, t, w, h);
@@ -360,7 +382,9 @@ export class Player {
     { segment: string; source: number; start: number }
   >();
   pendingTime: number | null = null;
+  private previewWait?: { segment: string; timer?: ReturnType<typeof setTimeout> };
   onBuffering?: (buffering: boolean) => void;
+  onPreviewUnavailable?: (sourceId: string | null) => void;
   onTime: (t: number) => void;
   onEnd?: () => void;
   onError?: (s: string) => void;
@@ -474,8 +498,11 @@ export class Player {
         video.onseeked = () => this.draw();
         video.onloadeddata = () => this.draw();
         video.oncanplay = () => this.draw();
-        video.onerror = () =>
-          this.onFailure?.(Error("A source video could not be decoded."));
+        video.onerror = () => {
+          if (this.exporting)
+            this.onFailure?.(Error("A source video could not be decoded."));
+          else this.draw();
+        };
       }
       video.pause();
       this.mainSlots.set(slot, {
@@ -519,9 +546,60 @@ export class Player {
       !!this.exportFrames ||
       media instanceof HTMLImageElement ||
       (media instanceof HTMLVideoElement &&
+        !media.error &&
+        media.videoWidth > 0 &&
+        media.videoHeight > 0 &&
         !media.seeking &&
         media.readyState >= 2)
     );
+  }
+  private clearPreviewWait() {
+    if (!this.previewWait) return;
+    clearTimeout(this.previewWait.timer);
+    this.previewWait = undefined;
+    this.onPreviewUnavailable?.(null);
+  }
+  private watchPreview() {
+    const at = atTime(this.doc, this.time);
+    if (!this.onPreviewUnavailable || this.exporting || !at ||
+        this.previewWait?.segment === at.segment.id) return;
+    this.clearPreviewWait();
+    const source = this.doc.sources[at.segment.sourceIndex];
+    const wait = { segment: at.segment.id, timer: undefined as ReturnType<typeof setTimeout> | undefined };
+    this.previewWait = wait;
+    const retry = (retried: boolean) => {
+      if (this.disposed || this.exporting || this.previewWait !== wait) return;
+      const current = atTime(this.doc, this.time);
+      if (current?.segment.id !== wait.segment || this.mainReady()) {
+        this.clearPreviewWait();
+        this.draw();
+        return;
+      }
+      if (!retried && source.kind === "video" && this.urls[source.id]) {
+        const slot = current.index % 3;
+        const key = "main:" + slot;
+        const video = this.videos.get(key);
+        if (video) {
+          video.onloadedmetadata = video.onloadeddata = video.oncanplay =
+            video.onseeked = video.onerror = null;
+          video.pause();
+          video.removeAttribute("src");
+          video.load();
+          video.remove();
+          this.videos.delete(key);
+          this.nodes.get(key)?.disconnect();
+          this.nodes.delete(key);
+        }
+        this.mainSlots.delete(slot);
+        this.sync();
+        wait.timer = setTimeout(() => retry(true), 5000);
+        return;
+      }
+      this.pause();
+      this.onEnd?.();
+      this.onPreviewUnavailable?.(source.id);
+    };
+    wait.timer = setTimeout(() => retry(false), 4000);
   }
   audio() {
     if (!this.ctx) {
@@ -540,7 +618,7 @@ export class Player {
     }
     void this.ctx.resume();
   }
-  sync() {
+  sync(forceSeek = false) {
     this.prepareMain();
     if (this.ctx && [...this.videos.keys()].some((key) => !this.nodes.has(key)))
       this.audio();
@@ -594,8 +672,10 @@ export class Player {
         if (gain) gain.gain.value = 0;
         continue;
       }
-      if (!v.seeking && Math.abs(v.currentTime - a.t) > 0.15)
-        v.currentTime = Math.max(0, a.t);
+      const target = Math.max(0, Math.min(a.t, v.duration - 0.001));
+      if (v.readyState >= 1 && !v.seeking &&
+          Math.abs(v.currentTime - target) > (forceSeek ? 0.001 : 0.15))
+        v.currentTime = target;
       v.playbackRate = a.speed;
       const gain = this.nodes.get(i);
       if (gain) gain.gain.value = a.volume;
@@ -609,7 +689,11 @@ export class Player {
     if (this.disposed) return;
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
-    if (atTime(this.doc, this.time) && !this.mainReady()) return;
+    if (atTime(this.doc, this.time) && !this.mainReady()) {
+      this.watchPreview();
+      return;
+    }
+    this.clearPreviewWait();
     const w = this.canvas.width,
       h = this.canvas.height;
     ctx.fillStyle = "#101216";
@@ -741,7 +825,7 @@ export class Player {
   seek(time: number) {
     this.pendingTime = null;
     this.time = Math.max(0, Math.min(duration(this.doc), time));
-    this.sync();
+    this.sync(true);
     this.draw();
     this.onTime(this.time);
     setTimeout(() => this.draw(), 80);
@@ -749,6 +833,8 @@ export class Player {
   play() {
     if (this.disposed) return;
     if (this.playing) return;
+    // The final decoded frames may already be exhausted after scrubbing.
+    if (!this.exporting && this.time >= duration(this.doc) - 0.1) this.seek(0);
     this.audio();
     this.playing = true;
     this.last = performance.now();
@@ -783,6 +869,7 @@ export class Player {
       try {
         this.sync();
         if (!this.mainReady()) {
+          this.watchPreview();
           this.pendingTime = this.time;
           for (const video of this.videos.values()) video.pause();
           this.onBuffering?.(true);
@@ -822,6 +909,7 @@ export class Player {
   destroy() {
     if (this.disposed) return;
     this.disposed = true;
+    clearTimeout(this.previewWait?.timer);
     this.pause();
     if (this.exporting)
       this.onFailure?.(

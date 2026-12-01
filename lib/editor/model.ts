@@ -1,5 +1,7 @@
 import { assignLanes, LANE_LIMITS } from "./lanes.ts";
-import { FONTS, DEFAULT_TEXT_STYLE } from "./fonts.ts";
+import { evaTextFont, DEFAULT_TEXT_STYLE } from "./fonts.ts";
+import type { ReferenceBox } from "./reference-calibration.ts";
+import { isSpeechRecoveryOffset } from "./transcript.ts";
 import {
   validMotion,
   validCameraZoom,
@@ -25,6 +27,7 @@ export type Source = {
   kind: "video" | "image" | "audio";
   mime: string;
   bytes?: number;
+  libraryRole?: "overlay" | "audio";
   transcribed?: boolean;
   speechJob?: string;
   speechAlignment?: { job: string; until: number };
@@ -67,6 +70,7 @@ export type TextLayer = {
   background: string;
   font: string;
   fontWeight?: number;
+  italic?: boolean;
   outline: boolean;
   animation: string;
   animationOut?: string;
@@ -87,6 +91,9 @@ export type TextLayer = {
   backgroundRadius?: number;
   anchor?: { segmentId: string; start: number; end: number };
 };
+export function isCaptionLayer(layer: TextLayer) {
+  return layer.kind === "caption" || !!layer.anchor;
+}
 export type Overlay = AudioFades & {
   /** Free rotation in canvas degrees, in addition to the source's quarter turns. */
   rotation?: number;
@@ -128,7 +135,7 @@ export type Document = {
   quietCutVersion?: number;
   wordAudioBounds?: Record<
     string,
-    { start: number; end: number; leadingSpeech?: boolean }
+    { start: number; end: number; leadingSpeech?: boolean; trailingSpeech?: boolean }
   >;
   quietCuts?: { clip: number; start: number; end: number }[];
   speechRegions?: { clip: number; start: number; end: number }[];
@@ -145,7 +152,16 @@ export type Project = {
   document: Document;
   updatedAt: number;
   thumbnail?: string;
+  isNew?: boolean;
   firstCutTask?: {
+    batchGrant?: string;
+    batchRunId?: string;
+    batchAdmission?: {
+      runId: string;
+      items: { project: string; job: string; sources: string[] }[];
+      autoCut: boolean;
+      addCaptions: boolean;
+    };
     autoCut?: boolean;
     addCaptions?: boolean;
     id: string;
@@ -153,6 +169,9 @@ export type Project = {
     progress: number;
     provider: string;
     startedAt: number;
+    failureMessage?: string;
+    retryAt?: number;
+    retryCount?: number;
   };
 };
 export const appearance = (): Appearance => ({
@@ -229,7 +248,7 @@ export function validate(d: Document) {
         !Number.isFinite(progress.until) ||
         progress.until < 0 ||
         progress.until > source.duration ||
-        (progress.until % 100 !== 0 &&
+        (!isSpeechRecoveryOffset(progress.until) &&
           Math.abs(progress.until - source.duration) > 0.00001))
     )
       throw Error("Invalid speech recovery state.");
@@ -300,6 +319,7 @@ export function validate(d: Document) {
       !finite(t.size, 0.01, 0.3) ||
       (t.fontWeight != null &&
         (!Number.isInteger(t.fontWeight) || !finite(t.fontWeight, 300, 900))) ||
+      (t.italic !== undefined && typeof t.italic !== "boolean") ||
       !finite(t.start, 0, 7200) ||
       !finite(t.end, 0, 7200) ||
       t.end <= t.start ||
@@ -436,13 +456,50 @@ export function captions(d: Document, format = d.captionFormat) {
   out.texts = out.texts.filter((t) => t.kind !== "caption" && !t.anchor);
   out.captionFormat = format;
   let cursor = 0;
-  for (const s of out.segments) {
-    const words = out.words.filter(
-      (w) => w.clip === s.sourceIndex && w.end > s.start && w.start < s.end,
-    );
+  for (const [index, s] of out.segments.entries()) {
+    const words = out.words.flatMap((word) => {
+      if (word.clip !== s.sourceIndex || isNonSpeechMarker(word.text))
+        return [];
+      const measured = out.wordAudioBounds?.[word.id];
+      const onset = measured?.leadingSpeech
+        ? Math.max(word.start, measured.start)
+        : word.start;
+      const offset = measured?.trailingSpeech ? Math.min(word.end, measured.end) : word.end;
+      const middle = (onset + offset) / 2;
+      // A clipped timestamp tail on the wrong side of a join must not emit
+      // another caption. Keep a word on the segment containing its center.
+      if (offset <= onset || middle < s.start || middle >= s.end)
+        return [];
+      const start = Math.max(s.start, onset);
+      const end = Math.min(s.end, offset);
+      if (end - start + 1e-6 < (offset - onset) / 2) return [];
+      return [{ ...word, start, end }];
+    });
     let group: Word[] = [];
+    const next = out.segments[index + 1];
     const emit = () => {
       if (!group.length) return;
+      if (
+        group.length === 1 &&
+        (out.quietCutVersion ?? 0) >= 9 &&
+        next?.sourceIndex === s.sourceIndex &&
+        next.start - s.end >= 0.15 &&
+        group[0].id === words.at(-1)?.id &&
+        s.end - group[0].end <= 0.35 &&
+        isDisposableConnector(
+          group[0],
+          out.words.filter(
+            (word) =>
+              word.clip === next.sourceIndex &&
+              word.start >= next.start - 0.02 &&
+              word.start < next.end &&
+              !isNonSpeechMarker(word.text),
+          ),
+        )
+      ) {
+        group = [];
+        return;
+      }
       const a = Math.max(s.start, group[0].start - 0.02),
         b = Math.min(s.end, group.at(-1)!.end + 0.06);
       out.texts.push({
@@ -543,9 +600,21 @@ export function cssFilter(a: Appearance) {
   };
   return `${named[a.filter] || ""} brightness(${1 + a.brightness}) contrast(${a.contrast}) saturate(${a.saturation}) ${a.warmth ? "sepia(" + Math.abs(a.warmth) * 0.4 + ")" : ""}`;
 }
+type CutRange = { start: number; end: number };
+
+function isDisposableConnector(word: Word, following: Word[]): boolean {
+  if (following.length < 3 || /[!?]$/.test(word.text.trim())) return false;
+  const text = word.text.trim().toLowerCase().replace(/[,.…]+$/u, "");
+  const next = following[0].text.trim().toLowerCase().replace(/[^a-z]+$/u, "");
+  if (["um", "uh", "erm", "er"].includes(text)) return true;
+  if (text === "so") return ["if", "when"].includes(next);
+  return text === "and" && ["then", "if", "when"].includes(next);
+}
+
 export function applyCuts(
   d: Document,
   cuts: { clip: number; start: number; end: number }[],
+  finalize?: (ranges: CutRange[], segment: Segment) => CutRange[],
 ) {
   const out = structuredClone(d),
     texts = out.texts;
@@ -568,7 +637,7 @@ export function applyCuts(
             ].filter((x) => x.end - x.start >= 0.1),
       );
     }
-    return keep.map((k, i) => {
+    return (finalize ? finalize(keep, s) : keep).map((k, i) => {
       const piece = {
         ...structuredClone(s),
         id: i ? crypto.randomUUID() : s.id,
@@ -591,10 +660,13 @@ export function applyCuts(
 }
 // Automatic edits use the union of all proposed removals. Sequential slicing
 // used to strand frame-sized, wordless islands between two acoustic cuts.
-export const isNonSpeechMarker = (text: string) =>
-  /^(?:\[(?:cough(?:s|ing)?|clears? throat|throat clear(?:ing)?)\]|\((?:cough(?:s|ing)?|clears? throat|throat clear(?:ing)?)\))$/i.test(
-    text.trim(),
-  );
+export function isNonSpeechMarker(text: string) {
+  const tag = /^\[([^\[\]]+)\]$|^\(([^()]+)\)$/.exec(text.trim());
+  return Boolean(tag &&
+    /^(?:cough(?:s|ing)?|clear(?:s|ing)? (?:his |her |their )?throat|throat[- ]clear(?:ing)?|blow(?:s|ing)?(?: (?:into|on) (?:the )?(?:mic|microphone))?|(?:mic(?:rophone)? )?wind(?: noise)?)$/i.test(
+      (tag[1] ?? tag[2]).trim(),
+    ));
+}
 export function applyAutomaticCuts(
   d: Document,
   cuts: { clip: number; start: number; end: number }[],
@@ -603,7 +675,19 @@ export function applyAutomaticCuts(
     number,
     { clip: number; start: number; end: number }[]
   >();
-  for (const cut of cuts) {
+  // Timed event labels can identify an interruption even when voice activity
+  // fires on it. Protect both transcript times and measured edges of real words.
+  const events = d.words.filter((word) => isNonSpeechMarker(word.text));
+  const spokenWords = events.length ? d.words.filter((word) => !isNonSpeechMarker(word.text)) : [];
+  const labeledCuts = events.filter((event) =>
+    !spokenWords.some((word) => {
+      if (word.clip !== event.clip) return false;
+      const bounds = d.wordAudioBounds?.[word.id];
+      return Math.min(word.start, bounds?.start ?? word.start) < event.end &&
+        Math.max(word.end, bounds?.end ?? word.end) > event.start;
+    }),
+  );
+  for (const cut of [...cuts, ...labeledCuts]) {
     if (
       !Number.isFinite(cut.start) ||
       !Number.isFinite(cut.end) ||
@@ -611,7 +695,7 @@ export function applyAutomaticCuts(
     )
       throw Error("Unsafe cut range.");
     const list = byClip.get(cut.clip) || [];
-    list.push({ ...cut });
+    list.push({ clip: cut.clip, start: cut.start, end: cut.end });
     byClip.set(cut.clip, list);
   }
   const removedIds = new Set(
@@ -703,7 +787,21 @@ export function applyAutomaticCuts(
               ),
             );
         }
-        cut.start = Math.max(0, Math.min(cut.start, start));
+        // A rejected word may be stamped over the final syllable of the
+        // retained word before it. If separate voiced regions establish the
+        // boundary, keep that syllable and start the cut within their gap.
+        const precedingRegion = regions.find((region) =>
+          region.start < first.start && region.end > first.start &&
+          region.end - first.start <= 0.35 &&
+          retained.some((word) =>
+            word.end <= first.start && word.end > region.start &&
+            word.start < region.end && first.start - word.end < 0.12));
+        const separatedTake = precedingRegion && regions.some((region) =>
+          region.start >= precedingRegion.end + 0.14 && region.start < last.end &&
+          region.end > first.start);
+        cut.start = separatedTake
+          ? Math.min(cut.end - 0.02, precedingRegion.end + 0.025)
+          : Math.max(0, Math.min(cut.start, start));
         cut.end = Math.min(
           d.sources[clip]?.duration ?? cut.end,
           Math.max(cut.end, end),
@@ -789,9 +887,9 @@ export function applyAutomaticCuts(
     );
     if (!boundaryWord) safe.push(cut);
   }
-  let out = applyCuts(d, safe);
+  const out = applyCuts(d, safe);
+  const edges: { clip: number; start: number; end: number }[] = [];
   if (d.wordAudioBounds && (d.quietCutVersion ?? 0) >= 5) {
-    const edges: { clip: number; start: number; end: number }[] = [];
     for (const segment of out.segments) {
       const spoken = keptWords.filter(
         (w) =>
@@ -819,7 +917,7 @@ export function applyAutomaticCuts(
         last && Number.isFinite(last.end)
           ? Math.min(
               segment.end,
-              Math.max(
+              last.trailingSpeech ? last.end : Math.max(
                 last.end,
                 spoken.at(-1)!.end -
                   Math.min(
@@ -851,38 +949,158 @@ export function applyAutomaticCuts(
       if (segment.end - end > 0.02)
         edges.push({ clip: segment.sourceIndex, start: end, end: segment.end });
     }
-    if (edges.length) out = applyCuts(out, edges);
   }
-  const keep = out.segments.filter(
-    (s) =>
-      d.sources[s.sourceIndex].kind !== "video" ||
-      (s.end - s.start) / s.speed >= 0.3 ||
-      d.speechRegions?.some(
-        (region) =>
-          region.clip === s.sourceIndex &&
-          region.start < s.end &&
-          region.end > s.start,
-      ) ||
-      // A captionless fragment is not proof of silence, especially in legacy
-      // projects. Only an existing measured quiet range may remove it.
-      !d.quietCuts?.some(
-        (cut) =>
-          cut.clip === s.sourceIndex &&
-          cut.start <= s.start + 0.001 &&
-          cut.end >= s.end - 0.001,
-      ) ||
-      keptWords.some(
-        (w) => w.clip === s.sourceIndex && w.start < s.end && w.end > s.start,
-      ),
-  );
-  if (keep.length) {
-    const ids = new Set(keep.map((s) => s.id));
-    out.segments = keep;
-    out.texts = out.texts.filter(
-      (t) => !t.anchor || ids.has(t.anchor.segmentId),
+  if ((d.quietCutVersion ?? 0) < 9) {
+    const legacy = edges.length ? applyCuts(out, edges) : out;
+    const keep = legacy.segments.filter(
+      (s) =>
+        d.sources[s.sourceIndex].kind !== "video" ||
+        segmentDuration(s) >= 0.3 ||
+        spoken(s.sourceIndex, s.start, s.end) ||
+        d.speechRegions?.some(
+          (region) =>
+            region.clip === s.sourceIndex &&
+            region.start < s.end &&
+            region.end > s.start,
+        ) ||
+        !d.quietCuts?.some(
+          (cut) =>
+            cut.clip === s.sourceIndex &&
+            cut.start <= s.start + 0.001 &&
+            cut.end >= s.end - 0.001,
+        ),
     );
+    if (keep.length) {
+      const ids = new Set(keep.map((s) => s.id));
+      legacy.segments = keep;
+      legacy.texts = legacy.texts.filter(
+        (t) => !t.anchor || ids.has(t.anchor.segmentId),
+      );
+    }
+    return validate(legacy);
   }
-  return validate(out);
+
+  return applyCuts(d, [...safe, ...edges], (ranges, segment) => {
+    if (d.sources[segment.sourceIndex].kind !== "video") return ranges;
+    const minimum = segment.speed; // One second of playback, even on retimed clips.
+    const overlapping = (a: CutRange, b: CutRange) =>
+      a.start < b.end && a.end > b.start;
+    const sourceWords = keptWords
+      .filter((word) => word.clip === segment.sourceIndex)
+      .map((word) => {
+        const measured = d.wordAudioBounds?.[word.id];
+        return {
+          ...word,
+          start: measured?.leadingSpeech ? Math.max(word.start, measured.start) : word.start,
+          end: measured?.trailingSpeech ? Math.min(word.end, measured.end) : word.end,
+        };
+      });
+    const rejected = d.words.filter(
+      (word) =>
+        word.clip === segment.sourceIndex &&
+        removedWord(word) &&
+        !isNonSpeechMarker(word.text),
+    );
+    const speechRegions = (d.speechRegions ?? []).filter(
+      (region) => region.clip === segment.sourceIndex,
+    );
+    const excluded = [
+      ...rejected.map((word) => {
+        const bounds = d.wordAudioBounds?.[word.id];
+        return {
+          start: Math.min(word.start, bounds?.start ?? word.start),
+          end: Math.max(word.end, bounds?.end ?? word.end),
+        };
+      }),
+      ...[...(d.quietCuts ?? []), ...labeledCuts].filter(
+        (range) => range.clip === segment.sourceIndex,
+      ),
+    ];
+    const smoothed: CutRange[] = [];
+    for (const [index, range] of ranges.entries()) {
+      let { start, end } = range;
+      if (end - start < minimum - 1e-6) {
+        const wordsInRange = sourceWords.filter((word) =>
+          overlapping(word, range),
+        );
+        const nextRange = ranges[index + 1];
+        if (nextRange && nextRange.end - nextRange.start >= minimum) {
+          const following = sourceWords.filter(
+            (word) =>
+              word.start >= nextRange.start - 0.02 &&
+              word.start < nextRange.end,
+          );
+          if (
+            wordsInRange.length === 1 &&
+            isDisposableConnector(wordsInRange[0], following)
+          )
+            continue;
+          const previous = ranges[index - 1];
+          if (
+            previous &&
+            !wordsInRange.length &&
+            (end - start) / segment.speed <= 0.4 &&
+            start - previous.end >= 0.2 &&
+            nextRange.start - end >= 0.2
+          ) {
+            const trailing = sourceWords.findLast(
+              (word) =>
+                overlapping(word, previous) && previous.end - word.end <= 0.35,
+            );
+            // A short, untimed bridge between two jumps can be the audible
+            // retry of a connector incorrectly stamped on the preceding take.
+            if (trailing && isDisposableConnector(trailing, following)) continue;
+          }
+        }
+        // A trailing detection attached to a rejected take can survive the
+        // bounded edge expansion. It has no independent speech to preserve.
+        const hasSpeech =
+          wordsInRange.length > 0 ||
+          speechRegions.some((region) => {
+            if (!overlapping(region, range)) return false;
+            const rejectedTail = rejected.some(
+              (word) =>
+                overlapping(word, region) &&
+                word.end <= start &&
+                start - word.end <= 0.35,
+            );
+            return !rejectedTail || sourceWords.some((word) => overlapping(word, region));
+          });
+        if (!hasSpeech) continue;
+        // Recover source context without reinstating a removed word or a
+        // measured noise cut. If the region cannot reach a second safely,
+        // keep the speech at its original speed and boundaries.
+        let left = segment.start;
+        let right = segment.end;
+        for (const boundary of excluded) {
+          if (boundary.start < start) left = Math.max(left, Math.min(start, boundary.end));
+          if (boundary.end > end) right = Math.min(right, Math.max(end, boundary.start));
+        }
+        // Borrow a fraction of a second from verified quiet at a source
+        // ending when the final words would otherwise form a short clip.
+        if (index === ranges.length - 1 && wordsInRange.length &&
+            minimum - (end - start) <= 0.18 * segment.speed &&
+            segment.end >= start + minimum &&
+            !rejected.some((word) => word.start < start + minimum && word.end > end) &&
+            !speechRegions.some((region) => region.start > end && region.start < start + minimum) &&
+            d.quietCuts?.some((cut) => cut.clip === segment.sourceIndex &&
+              cut.start <= end + 0.12 && cut.end >= segment.end - 0.04)) {
+          right = Math.max(right, start + minimum);
+        }
+        if (right - left >= minimum) {
+          const padding = (minimum - (end - start)) / 2;
+          start = Math.max(left, Math.min(start - padding, right - minimum));
+          end = start + minimum;
+        }
+      }
+      const previous = smoothed.at(-1);
+      if (previous && previous.end >= start) {
+        previous.start = Math.min(previous.start, start);
+        previous.end = Math.max(previous.end, end);
+      } else smoothed.push({ start, end });
+    }
+    return smoothed;
+  });
 }
 
 export function duplicate(d: Document, id: string) {
@@ -933,11 +1151,15 @@ export function makeOverlay(d: Document, id: string, time: number) {
   });
   return validate(out);
 }
-export function planCuts(d: Document, plan: any) {
-  return (plan.cuts || []).map((c: any) => {
-    const a = d.words.find((w) => w.id === c.firstWord),
-      b = d.words.find((w) => w.id === c.lastWord);
-    if (!a || !b || a.clip !== b.clip)
+export function planCuts(d: Document, plan: unknown) {
+  const cuts = (plan as { cuts?: unknown } | null)?.cuts;
+  if (!Array.isArray(cuts))
+    throw Error("EditAI could not read the proposed cuts. Your original footage is saved.");
+  const words = new Map(d.words.map((word) => [word.id, word]));
+  return cuts.map((c) => {
+    const a = words.get(c?.firstWord);
+    const b = words.get(c?.lastWord);
+    if (!a || !b || a.clip !== b.clip || a.start > b.start)
       throw Error("AI returned an unsafe cut.");
     return { clip: a.clip, start: a.start, end: b.end };
   });
@@ -1063,8 +1285,7 @@ export const supportedOperations = [
   "speedRange",
   "zoomRange",
 ];
-export function applyOperations(d: Document, ops: any[]) {
-  let out = structuredClone(d);
+function patchTextStyle(t: TextLayer, v: any) {
   const color = (c: any) =>
     "#" +
     [c.red, c.green, c.blue]
@@ -1074,6 +1295,77 @@ export function applyOperations(d: Document, ops: any[]) {
           .padStart(2, "0"),
       )
       .join("");
+  if (v.size != null) t.size = v.size;
+  if (v.horizontalPosition != null) t.x = v.horizontalPosition;
+  if (v.verticalPosition != null) t.y = v.verticalPosition;
+  if (v.textColor) t.color = color(v.textColor);
+  if (v.outline) t.outline = v.outline !== "none";
+  if (v.background)
+    t.background = v.background === "none" ? "transparent" : v.background;
+  if (v.animationIn) t.animation = v.animationIn;
+  if (v.font) {
+    const font = evaTextFont(v.font);
+    if (!font) throw Error("This font is not available.");
+    t.font = font;
+  }
+  const fields: Record<string, string> = {
+    fontWeight: "fontWeight",
+    italic: "italic",
+    outlineWidth: "outlineWidth",
+    textBoxWidth: "boxWidth",
+    alignment: "alignment",
+    letterSpacing: "letterSpacing",
+    lineSpacing: "lineSpacing",
+    textOpacity: "opacity",
+    shadowOpacity: "shadowOpacity",
+    shadowBlur: "shadowBlur",
+    shadowOffset: "shadowOffset",
+    backgroundOpacity: "backgroundOpacity",
+    backgroundPadding: "backgroundPadding",
+    backgroundRadius: "backgroundRadius",
+    animationOut: "animationOut",
+    animationDuration: "animationDuration",
+  };
+  for (const [from, to] of Object.entries(fields))
+    if (v[from] != null) (t as any)[to] = v[from];
+  if (v.outlineColor) t.outlineColor = color(v.outlineColor);
+  else if (v.outline && v.outline !== "automatic" && v.outline !== "none")
+    t.outlineColor = v.outline;
+  if (v.backgroundColor) t.background = color(v.backgroundColor);
+  if (v.shadowColor) t.shadowColor = color(v.shadowColor);
+}
+
+export function applyCaptionStyleCycle(d: Document, styles: unknown): Document {
+  if (styles == null || (Array.isArray(styles) && !styles.length)) return d;
+  if (
+    d.captionFormat !== "single" ||
+    !Array.isArray(styles) ||
+    styles.length < 2 ||
+    styles.length > 8 ||
+    styles.some(
+      (style) => !style || typeof style !== "object" || Array.isArray(style),
+    )
+  )
+    throw Error("Eva’s caption style sequence could not be applied.");
+
+  const out = structuredClone(d);
+  const speech = out.texts
+    .filter((layer) => layer.anchor || layer.kind === "caption")
+    .map((layer) => ({ layer, timing: textTiming(out, layer) }))
+    .filter(({ timing }) => timing.end > timing.start)
+    .sort((a, b) => a.timing.start - b.timing.start);
+  speech.forEach(({ layer }, index) =>
+    patchTextStyle(layer, styles[index % styles.length]),
+  );
+  return validate(out);
+}
+
+export function applyOperations(
+  d: Document,
+  ops: any[],
+  fitReferenceBox?: (layer: TextLayer, box: ReferenceBox, doc: Document) => TextLayer,
+) {
+  let out = structuredClone(d);
   for (const op of ops) {
     const caption = out.texts.find((t) => t.id === op.target);
     const textKinds = [
@@ -1534,8 +1826,8 @@ export function applyOperations(d: Document, ops: any[]) {
           s.appearance.flipY = false;
         }
         break;
-      case "addText":
-        out.texts.push({
+      case "addText": {
+        const layer: TextLayer = {
           kind: "text",
           id: crypto.randomUUID(),
           text: op.text,
@@ -1548,16 +1840,15 @@ export function applyOperations(d: Document, ops: any[]) {
           background: "transparent",
           ...DEFAULT_TEXT_STYLE,
           animation: "none",
-        });
-        if (op.style)
-          out = applyOperations(out, [
-            {
-              kind: "captionStyle",
-              target: out.texts.at(-1)!.id,
-              style: op.style,
-            },
-          ]);
+        };
+        if (op.style) patchTextStyle(layer, op.style);
+        if (op.referenceBox && fitReferenceBox) {
+          layer.end = Math.min(layer.end, duration(out));
+          if (layer.start >= layer.end) break;
+          out.texts.push(fitReferenceBox(layer, op.referenceBox, out));
+        } else out.texts.push(layer);
         break;
+      }
       case "updateText":
         for (const t of texts) t.text = op.text;
         break;
@@ -1579,60 +1870,7 @@ export function applyOperations(d: Document, ops: any[]) {
         for (const t of texts) t.y = op.value;
         break;
       case "captionStyle":
-        for (const t of texts) {
-          const v = op.style || {};
-          if (v.size != null) t.size = v.size;
-          if (v.horizontalPosition != null) t.x = v.horizontalPosition;
-          if (v.verticalPosition != null) t.y = v.verticalPosition;
-          if (v.textColor) t.color = color(v.textColor);
-          if (v.outline) t.outline = v.outline !== "none";
-          if (v.background)
-            t.background =
-              v.background === "none" ? "transparent" : v.background;
-          if (v.animationIn) t.animation = v.animationIn;
-          if (v.font) {
-            const normalize = (x: string) =>
-              x.toLowerCase().replace(/[^a-z0-9]/g, "");
-            const special: Record<string, string> = {
-              tiktokClassic: "TikTok Sans",
-              arial: "Arial",
-              outlinedArial: "Arial",
-            };
-            const font =
-              special[v.font] ||
-              FONTS.find((f) => normalize(f) === normalize(v.font));
-            if (!font) throw Error("This font is not available.");
-            t.font = font;
-          }
-          const fields: Record<string, string> = {
-            fontWeight: "fontWeight",
-            outlineWidth: "outlineWidth",
-            textBoxWidth: "boxWidth",
-            alignment: "alignment",
-            letterSpacing: "letterSpacing",
-            lineSpacing: "lineSpacing",
-            textOpacity: "opacity",
-            shadowOpacity: "shadowOpacity",
-            shadowBlur: "shadowBlur",
-            shadowOffset: "shadowOffset",
-            backgroundOpacity: "backgroundOpacity",
-            backgroundPadding: "backgroundPadding",
-            backgroundRadius: "backgroundRadius",
-            animationOut: "animationOut",
-            animationDuration: "animationDuration",
-          };
-          for (const [from, to] of Object.entries(fields))
-            if (v[from] != null) (t as any)[to] = v[from];
-          if (v.outlineColor) t.outlineColor = color(v.outlineColor);
-          else if (
-            v.outline &&
-            v.outline !== "automatic" &&
-            v.outline !== "none"
-          )
-            t.outlineColor = v.outline;
-          if (v.backgroundColor) t.background = color(v.backgroundColor);
-          if (v.shadowColor) t.shadowColor = color(v.shadowColor);
-        }
+        for (const t of texts) patchTextStyle(t, op.style || {});
         break;
       default:
         throw Error(

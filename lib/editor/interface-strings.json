@@ -253,12 +253,13 @@
   "My OpenAI key",
   "No matching fonts.",
   "No matching media.",
+  "New",
   "No saved edits yet.",
   "OUT",
   "Official Publik telemetry records genuine app use and can be disabled. It includes no footage, transcripts or prompts. No advertising trackers are installed.",
   "Onboarding progress",
   "One word",
-  "Only apply style to selected text",
+  "Only apply to selected text",
   "Opacity",
   "Open EditAI chat",
   "Open Publik sign-in",
@@ -486,5 +487,12 @@
   "your publik account",
   "⌘ / Ctrl Shift Z",
   "⌘ / Ctrl Z",
-  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry."
+  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.",
+  "Reuse from another edit",
+  "Choose an edit",
+  "Already in this edit",
+  "Added",
+  "Reuse",
+  "Reuse {0}",
+  "No reusable media in your other edits yet."
 ]

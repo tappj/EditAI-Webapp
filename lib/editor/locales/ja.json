@@ -253,12 +253,13 @@
   "My OpenAI key": "自分の OpenAI キー",
   "No matching fonts.": "一致するフォントはありません。",
   "No matching media.": "一致するメディアはありません。",
+  "New": "新着",
   "No saved edits yet.": "保存した編集はまだありません。",
   "OUT": "終了",
   "Official Publik telemetry records genuine app use and can be disabled. It includes no footage, transcripts or prompts. No advertising trackers are installed.": "Publik の公式テレメトリーは実際のアプリ利用を記録し、無効にすることもできます。映像、文字起こし、プロンプトは含まれません。広告トラッカーは使用していません。",
   "Onboarding progress": "初期設定の進行状況",
   "One word": "1 単語",
-  "Only apply style to selected text": "選択したテキストのみにスタイルを適用",
+  "Only apply to selected text": "選択したテキストのみに適用",
   "Opacity": "不透明度",
   "Open EditAI chat": "EditAI チャットを開く",
   "Open Publik sign-in": "Publik のログインを開く",
@@ -822,5 +823,12 @@
   "With your permission, EditAI servers process transcripts and reference frames for AI editing and summaries using Publik or your own OpenAI account. Transcription sends extracted audio to your selected provider. AI results may be saved to recover interrupted edits. Your own key is used transiently by the AI service. Provider terms and retention apply. Review edits and captions before sharing.": "同意いただいた場合、EditAI のサーバーは Publik またはご自身の OpenAI アカウントを使用し、AI 編集と要約のために文字起こしと参考フレームを処理します。文字起こしでは抽出した音声を選択したプロバイダーに送信します。中断した編集を再開するため、AI の結果を保存する場合があります。AI サービスはご自身のキーを一時的に使用します。プロバイダーの利用規約と保存方針が適用されます。共有する前に編集内容と字幕を確認してください。",
   "is not used for these AI requests. EditAI securely forwards your own key to OpenAI for editing and summaries without storing it on the AI service": "はこれらの AI リクエストには使われません。EditAI は編集と要約のために、ご自身のキーを安全に OpenAI に転送し、AI サービスには保存しません",
   "Estimated progress": "推定進捗",
-  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.": "音声の確認を完了できませんでした。文字起こしは保存されています。「編集を再開」を選択して再試行してください。"
+  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.": "音声の確認を完了できませんでした。文字起こしは保存されています。「編集を再開」を選択して再試行してください。",
+  "Reuse from another edit": "別の編集から素材を再利用",
+  "Choose an edit": "編集を選択",
+  "Already in this edit": "この編集に追加済み",
+  "Added": "追加済み",
+  "Reuse": "再利用",
+  "Reuse {0}": "{0}を再利用",
+  "No reusable media in your other edits yet.": "他の編集には再利用できる素材がありません。"
 }

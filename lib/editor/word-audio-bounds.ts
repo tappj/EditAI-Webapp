@@ -3,6 +3,7 @@ export type AudioWordBound = {
   start: number;
   end: number;
   leadingSpeech?: boolean;
+  trailingSpeech?: boolean;
 };
 /** Measured boundary evidence; original ASR words/IDs are retained unchanged.
  * Require clear SNR, preserve short-word cores and leave phonetic roll-in/out.
@@ -56,41 +57,30 @@ export function wordAudioBounds(
         }
       return found;
     };
-    // Some recognizers stamp the first word at zero and include the entire
-    // leading silence in it. Search its whole interval, with clear SNR and a
-    // surviving voiced core, instead of protecting an empty timestamp prefix.
-    const leadingOn =
-      word === words[0] && word.start <= 0.1
-        ? find(word.start, Math.min(word.end, word.start + 1.5), false)
-        : undefined;
-    const leadingSpeech =
-      leadingOn != null &&
-      leadingOn - word.start > 0.2 &&
-      word.end - leadingOn >= 0.06;
-    const on = leadingSpeech
-        ? leadingOn
-        : find(word.start - 0.16, word.start + 0.16, false),
-      off = find(word.end - 0.16, word.end + 0.16, true);
-    if (on == null || off == null) continue;
+    // A padded timestamp can put a quiet lead-in or tail inside a real
+    // word. Require a measurable voiced core before tightening either side.
     const core = word.end - word.start;
-    const start = Math.max(
-      0,
-      leadingSpeech
-        ? on - 0.035
-        : Math.min(word.start + Math.min(0.08, core * 0.2), on - 0.025),
-    );
-    const end = Math.min(
-      samples.length / rate,
-      Math.max(
-        word.end - Math.min(0.1, core * 0.2),
-        off + window / rate + 0.035,
-      ),
-    );
+    const insideStart = core >= 0.45 ? find(word.start, word.end, false) : undefined;
+    const insideEnd = core >= 0.45 ? find(word.start, word.end, true) : undefined;
+    const hasCore = insideStart != null && insideEnd != null && insideEnd - insideStart >= 0.055;
+    const leadingSpeech = hasCore && insideStart! - word.start > 0.2;
+    const trailingSpeech = hasCore && word.end - insideEnd! > 0.2;
+    const on = leadingSpeech ? insideStart : find(word.start - 0.16, word.start + 0.16, false);
+    const off = trailingSpeech ? insideEnd : find(word.end - 0.16, word.end + 0.16, true);
+    if (on == null || off == null) continue;
+    const start = Math.max(0, leadingSpeech
+      ? on - 0.035
+      : Math.min(word.start + Math.min(0.08, core * 0.2), on - 0.025));
+    const tail = off + window / rate + 0.035;
+    const end = Math.min(samples.length / rate, trailingSpeech
+      ? tail
+      : Math.max(word.end - Math.min(0.1, core * 0.2), tail));
     if (end > start)
       bounds[word.id] = {
         start: Math.round((start + offset) * 1000) / 1000,
         end: Math.round((end + offset) * 1000) / 1000,
         ...(leadingSpeech ? { leadingSpeech: true } : {}),
+        ...(trailingSpeech ? { trailingSpeech: true } : {}),
       };
   }
   return bounds;

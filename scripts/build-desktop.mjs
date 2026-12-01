@@ -1,4 +1,4 @@
-import "./prepare-ocr.mjs";
+import "./prepare-speech.mjs";
 import { build as viteBuild } from "vite";
 import { build } from "esbuild";
 import {
@@ -168,7 +168,7 @@ await writeFile(
   JSON.stringify(
     {
       name: "editai-desktop",
-      version: "0.2.66",
+      version: "1.0.1",
       type: "module",
       main: "main.mjs",
       description: "EditAI local video editing studio",

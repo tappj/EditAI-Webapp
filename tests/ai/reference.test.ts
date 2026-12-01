@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { temporalEvidence, audioEvidence } from "../../lib/editor/reference-metrics.ts";
-import { newDocument, newSegment, captions, applyOperations } from "../../lib/editor/model.ts";
-import { validateChatRequest, validateChatReply, instructionsForChat, chatOperationKinds } from "../../lib/ai/chat.mjs";
+import { newDocument, newSegment, captions, applyOperations, applyCaptionStyleCycle, textTiming } from "../../lib/editor/model.ts";
+import { validateChatRequest, validateChatReply, instructionsForChat, chatOperationKinds, chatSchemaFor, modelReferenceData } from "../../lib/ai/chat.mjs";
 
 function fixture() {
   const d = newDocument();
@@ -129,4 +129,142 @@ test("matching fonts supports genuine weight patches and bounded temporal metada
       { supportedOperations: ["speed"] },
     ),
   );
+});
+
+test("word-by-word reference styles repeat in final playback order without changing text or source anchors", () => {
+  const doc = fixture();
+  const second = { ...newSegment(0, 10), start: 4 };
+  const first = newSegment(0, 4);
+  doc.segments = [second, first];
+  doc.words = [
+    { id: "stable:0", clip: 0, start: 2, end: 2.4, text: "one" },
+    { id: "stable:1", clip: 0, start: 3, end: 3.4, text: "two" },
+    { id: "stable:2", clip: 0, start: 5, end: 5.4, text: "three" },
+  ];
+  const context = { reference: { kind: "video" }, referenceTextMotionV1: true, document: doc };
+  const reply = {
+    message: "Matched the alternating caption styles.",
+    generateCaptions: false,
+    captionFormat: "single",
+    operations: [],
+    captionStyleCycle: [
+      { font: "tiktokClassic", fontWeight: 800, textColor: { red: 1, green: 0.97, blue: 0.66 }, animationIn: "none" },
+      { font: "dancingScript", textColor: { red: 1, green: 1, blue: 1 }, animationIn: "pop", animationDuration: 0.12 },
+    ],
+  };
+  const parsed = validateChatReply(reply, context);
+  assert.match(instructionsForChat(context), /pale-yellow heavy rounded sans/);
+  assert.ok(chatSchemaFor(context).properties.operations.items.properties.style.properties.animationIn.enum.includes("slideLeft"));
+  assert.throws(() => validateChatReply(reply, { ...context, referenceTextMotionV1: false }));
+  assert.throws(() => validateChatReply({ ...reply, captionFormat: "standard" }, context));
+  assert.throws(() => validateChatReply({ ...reply, captionStyleCycle: [reply.captionStyleCycle[0]] }, context));
+  assert.throws(() => validateChatReply({ ...reply, captionStyleCycle: [reply.captionStyleCycle[0], reply.captionStyleCycle[0]] }, context));
+  assert.throws(() => validateChatReply({ ...reply, captionStyleCycle: [{ font: "unavailable" }, reply.captionStyleCycle[1]] }, context));
+  assert.throws(() => validateChatReply({ ...reply, captionStyleCycle: [{ animationDuration: 3 }, reply.captionStyleCycle[1]] }, context));
+
+  const before = applyOperations(captions(doc, "single"), [
+    { kind: "addText", text: "Original title", start: 0, end: 3, style: { animationIn: "slideLeft" } },
+  ]);
+  before.texts.reverse();
+  const after = applyCaptionStyleCycle(before, parsed.captionStyleCycle);
+  const styled = after.texts.filter((t) => t.anchor)
+    .sort((a, b) => textTiming(after, a).start - textTiming(after, b).start);
+  assert.deepEqual(styled.map((t) => [t.text, t.font, t.color, t.animation]), [
+    ["three", "TikTok Sans", "#fff7a8", "none"],
+    ["one", "Dancing Script", "#ffffff", "pop"],
+    ["two", "TikTok Sans", "#fff7a8", "none"],
+  ]);
+  assert.deepEqual(after.words, before.words);
+  assert.deepEqual(after.segments, before.segments);
+  assert.deepEqual(after.texts.map((t) => t.anchor), before.texts.map((t) => t.anchor));
+  assert.deepEqual(after.texts[0], before.texts[0]);
+});
+
+test("reference model sampling keeps the title entrance and a spread of caption words", () => {
+  const details = [0.64, 0.94, 3, 8, 13, 18, 23, 28, 33, 38]
+    .map((timeSeconds) => ({ role: "detail", timeSeconds }));
+  const motion = (start: number, step: number, repeatTransitions = 0) => ({
+    role: "motion",
+    times: Array.from({ length: 6 }, (_, index) => start + index * step),
+    repeatTransitions,
+  });
+  const entrance = motion(0, 1 / 12);
+  const words = motion(0.46, 0.19);
+  const laterMotion = motion(18, 1 / 30, 4);
+  const reference = { frames: [...details, entrance, words, motion(4, 1 / 30), laterMotion, motion(36, 1 / 30)] };
+  const picked = modelReferenceData({ reference }).reference.frames;
+  for (const frame of [details[0], details[1], details.at(-1), entrance, words, laterMotion])
+    assert.ok(picked.includes(frame));
+});
+
+test("template layers require their own valid reference boxes and clip cues at the target end", () => {
+  const doc = applyOperations(fixture(), [
+    { kind: "addText", text: "Existing manual text", start: 0, end: 1 },
+  ]);
+  const context = {
+    reference: { kind: "video", duration: 12 },
+    referenceBoxesV1: true,
+    referenceTextTemplate: true,
+    document: doc,
+  };
+  const add = (text: string, start: number, end: number, top: number) => ({
+    kind: "addText",
+    text,
+    start,
+    end,
+    style: { italic: true },
+    referenceBox: {
+      lines: ["Measured ink"],
+      left: 0.14,
+      right: 0.48,
+      top,
+      bottom: top + 0.03,
+      strokeWidth: 0,
+    },
+  });
+  const ops = [add("[edition]", 1, 3, 0.26), add("8:30am", 9, 11, 0.52), add("[later]", 10, 12, 0.48)];
+  const reply = { message: "Added the editable template.", generateCaptions: false, operations: ops };
+  assert.match(instructionsForChat(context), /omit later cues outside it/);
+  assert.throws(() => validateChatReply(reply, { ...context, referenceBoxesV1: false }));
+  for (const patch of [
+    { referenceBox: null },
+    { referenceBox: { ...ops[0].referenceBox, bottom: 0.1 } },
+    { referenceBox: { ...ops[0].referenceBox, lineCenters: [0.4] } },
+    { referenceBox: { ...ops[0].referenceBox, lines: ["one", "two"], lineCenters: [0.28, 0.27] } },
+    { start: null },
+    { end: 0.5 },
+    { kind: "retimeText" },
+  ]) {
+    assert.throws(() => validateChatReply({
+      ...reply, operations: [{ ...ops[0], ...patch }],
+    }, context));
+  }
+  const seen: number[] = [];
+  const parsed = validateChatReply({
+    ...reply,
+    operations: [{ kind: "removeText", scope: "captions" }, ...ops],
+  }, context);
+  const result = applyOperations(doc, parsed.operations, (layer, box) => {
+    seen.push(box.top);
+    return { ...layer, y: box.top };
+  });
+  assert.deepEqual(seen, [0.26, 0.52]);
+  assert.ok(result.texts.every((t) => t.kind === "text" && !t.anchor));
+  assert.deepEqual(result.texts[0], doc.texts.find((t) => t.kind === "text"));
+  assert.deepEqual(result.texts.slice(1).map(
+    (t) => [t.text, t.start, t.end, t.y, t.italic],
+  ), [["[edition]", 1, 3, 0.26, true], ["8:30am", 9, 10, 0.52, true]]);
+  assert.deepEqual(result.words, doc.words);
+  const measured = validateChatReply({
+    ...reply,
+    operations: [{
+      ...ops[0],
+      referenceBox: {
+        ...ops[0].referenceBox,
+        lines: ["line one", "line two"],
+        lineCenters: [0.27, 0.28],
+      },
+    }],
+  }, context);
+  assert.deepEqual(measured.operations[0].referenceBox.lineCenters, [0.27, 0.28]);
 });

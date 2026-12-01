@@ -192,34 +192,70 @@ export async function makeReference(
         );
     }
     const temporal = temporalEvidence(samples, duration);
-    // Cover the full reference, plus frames immediately after likely scene cuts.
+    // Cover the full reference and keep close-up samples near the opening.
     const detailTimes = Array.from(
       { length: 8 },
       (_, i) => (duration * (i + 0.5)) / 8,
     );
-    const cuts = temporal.sceneChangeCandidates;
-    for (let i = 0; i < Math.min(2, cuts.length); i++)
-      detailTimes.push(
-        Math.min(
-          duration - 0.001,
-          cuts[Math.floor((i * cuts.length) / Math.min(2, cuts.length))] + 0.08,
-        ),
+    // Sparse full-length sampling alone can skip short titles and one-word styles.
+    if (duration > 1)
+      for (const time of [0.75, duration > 2 && duration <= 20 ? 1.5 : 0.95])
+        if (detailTimes.every((other) => Math.abs(other - time) > 0.05))
+          detailTimes.push(time);
+    const sceneTimes: number[] = [];
+    if (duration > 3 && duration <= 20) {
+      // Sample short shots missed by the evenly spaced full-size frames.
+      const boundaries = [0];
+      const changes = samples
+        .map((sample) => sample.change)
+        .sort((a, b) => a - b);
+      const threshold = Math.max(
+        0.04,
+        changes[Math.floor(changes.length / 2)] * 2,
       );
+      for (const sample of samples)
+        if (
+          sample.change > threshold &&
+          sample.time - boundaries.at(-1)! >= 0.24
+        )
+          boundaries.push(sample.time);
+      boundaries.push(duration);
+      const uncovered = boundaries
+        .slice(1)
+        .flatMap((end, index) => {
+          const start = boundaries[index];
+          return end - start >= 0.16 &&
+            !detailTimes.some((time) => time > start && time < end)
+            ? [{ time: (start + end) / 2, duration: end - start }]
+            : [];
+        })
+        .sort((a, b) => a.duration - b.duration)
+        .slice(0, 6)
+        .map((shot) => shot.time);
+      if (uncovered.length >= 2) {
+        if (detailTimes.length < 10) detailTimes.push(uncovered[0]);
+        for (const time of Array.from(
+          { length: 6 },
+          (_, i) => (duration * (i + 0.5)) / 6,
+        )) {
+          if (uncovered.length >= 6) break;
+          if (uncovered.every((other) => Math.abs(other - time) > 0.24))
+            uncovered.push(time);
+        }
+        uncovered.sort((a, b) => a - b);
+        if (uncovered.length >= 6) sceneTimes.push(...uncovered);
+      }
+    }
     for (const time of detailTimes.sort((a, b) => a - b)) {
       await seek(time);
       capture(video, width, height, time);
     }
     progress("Preparing text and motion comparisons");
     const strip = document.createElement("canvas");
-    const tileScale = Math.min(240 / height, 320 / width),
-      tileHeight = Math.max(1, Math.round(height * tileScale)),
-      tileWidth = Math.max(1, Math.round(width * tileScale));
-    strip.width = tileWidth * 6;
-    strip.height = tileHeight;
     const stripCtx = strip.getContext("2d")!;
     const centers = Array.from(
-      { length: 6 },
-      (_, n) => (duration * (n + 0.5)) / 6,
+      { length: 4 },
+      (_, n) => (duration * (n + 0.5)) / 4,
     );
     const slowCandidates = temporal.motionWindows
       .map((w, i, all) => ({
@@ -231,7 +267,7 @@ export async function makeReference(
       }))
       .sort((a, b) => b.score - a.score);
     for (const candidate of slowCandidates) {
-      if (centers.length === 8) break;
+      if (centers.length === 5) break;
       if (
         centers.every(
           (t) => Math.abs(t - candidate.center) > Math.min(0.5, duration / 20),
@@ -239,16 +275,31 @@ export async function makeReference(
       )
         centers.push(candidate.center);
     }
-    while (centers.length < 8) centers.push((duration * centers.length) / 8);
-    for (const center of centers.sort((a, b) => a - b)) {
+    if (centers.length < 5) centers.push(duration / 2);
+    const windowAt = (start: number, step: number, tileHeight: number) => ({
+      times: Array.from({ length: 6 }, (_, i) => start + i * step),
+      tileHeight,
+    });
+    const windows = [
+      windowAt(0, 1 / 12, 360),
+      windowAt(Math.min(0.46, duration / 3), Math.min(0.19, duration / 8), 360),
+      ...centers
+        .slice(0, sceneTimes.length ? 4 : 5)
+        .sort((a, b) => a - b)
+        .map((center) => windowAt(center - 2.5 / 30, 1 / 30, 240)),
+      ...(sceneTimes.length ? [{ times: sceneTimes, tileHeight: 360 }] : []),
+    ];
+    for (const window of windows) {
+      const tileScale = Math.min(window.tileHeight / height, 320 / width);
+      const tileHeight = Math.max(1, Math.round(height * tileScale));
+      const tileWidth = Math.max(1, Math.round(width * tileScale));
+      strip.width = tileWidth * 6;
+      strip.height = tileHeight;
       let stripPrior: Uint8ClampedArray | undefined,
         repeatTransitions = 0;
       const times: number[] = [];
       for (let i = 0; i < 6; i++) {
-        const time = Math.max(
-          0,
-          Math.min(duration - 0.001, center + (i - 2.5) / 30),
-        );
+        const time = Math.max(0, Math.min(duration - 0.001, window.times[i]));
         await seek(time);
         stripCtx.drawImage(video, i * tileWidth, 0, tileWidth, tileHeight);
         times.push(time);
@@ -267,7 +318,7 @@ export async function makeReference(
       }
       frames.push({
         base64JPEG: strip.toDataURL("image/jpeg", 0.65).split(",")[1],
-        timeSeconds: center,
+        timeSeconds: (times[0] + times[5]) / 2,
         role: "motion",
         times,
         repeatTransitions,
@@ -299,25 +350,37 @@ export async function makeReference(
     }
     try {
       const guide = await referenceFontGuide();
-      if (frames.length >= 18) {
-        const lastMotion = frames.findLastIndex((f) => f.role === "motion");
-        if (lastMotion >= 0) frames.splice(lastMotion, 1);
-      }
-      if (frames.length < 18) frames.push(guide);
+      frames.push(guide);
     } catch {
       /* Font loading cannot block a reference. */
     }
     // Keep the authenticated request below its existing 2MB ceiling. Re-encode
     // detail frames if unusually textured footage exhausts the image budget.
-    if (frames.reduce((n, f) => n + f.base64JPEG.length, 0) > 1_450_000) {
-      for (const frame of frames) {
+    const sourceImages = frames.map((frame) => frame.base64JPEG);
+    const textFrames = frames
+      .filter((frame) => frame.role === "detail")
+      .map((frame) => ({ ...frame }));
+    for (const [quality, scale] of [
+      [0.7, 1],
+      [0.55, 1],
+      [0.45, 1],
+      [0.55, 0.8],
+      [0.5, 0.7],
+    ]) {
+      if (frames.reduce((n, f) => n + f.base64JPEG.length, 0) <= 1_450_000)
+        break;
+      for (const [index, frame] of frames.entries()) {
         const image = new Image();
-        image.src = "data:image/jpeg;base64," + frame.base64JPEG;
+        image.src = "data:image/jpeg;base64," + sourceImages[index];
         await image.decode();
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
-        canvas.getContext("2d")!.drawImage(image, 0, 0);
-        frame.base64JPEG = canvas.toDataURL("image/jpeg", 0.7).split(",")[1];
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        canvas
+          .getContext("2d")!
+          .drawImage(image, 0, 0, canvas.width, canvas.height);
+        frame.base64JPEG = canvas
+          .toDataURL("image/jpeg", quality)
+          .split(",")[1];
       }
     }
     if (
@@ -335,7 +398,7 @@ export async function makeReference(
       frames,
       temporal,
       audio,
-      textObservations: await referenceTextObservations(frames),
+      textObservations: await referenceTextObservations(textFrames),
     };
   } finally {
     if (video) {

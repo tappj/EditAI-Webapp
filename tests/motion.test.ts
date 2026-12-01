@@ -4,6 +4,7 @@ import {
   audioEnvelope,
   effectiveFades,
   motionAt,
+  validMotion,
 } from "../lib/editor/motion.ts";
 import {
   newDocument,
@@ -72,10 +73,23 @@ test("native entrance and exit motion remain independent with pop overshoot and 
   assert.deepEqual(motionAt({}, 0, 4), {
     opacity: 1,
     scale: 1,
+    offsetX: 0,
     offsetY: 0,
     blur: 0,
     visibleCharacters: 0,
   });
+});
+test("horizontal text slides enter from opposite sides and settle at their own layer positions", () => {
+  for (const [animationIn, sign] of [["slideLeft", 1], ["slideRight", -1]] as const) {
+    const settings = { animationIn, animationOut: animationIn, animationDuration: 0.4 };
+    assert.equal(validMotion(settings, true), true);
+    assert.equal(validMotion(settings), false);
+    assert.equal(motionAt(settings, 0, 3).offsetX, sign);
+    assert.ok(motionAt(settings, 0.2, 3).offsetX * sign > 0);
+    assert.equal(motionAt(settings, 0.4, 3).offsetX, 0);
+    assert.equal(motionAt(settings, 3, 3).offsetX, -sign);
+    assert.equal(motionAt(settings, 0.2, 3).opacity, 1);
+  }
 });
 test("splits retain only outer fades and animations; duplicates and overlays preserve settings and word IDs", () => {
   const doc = fixture();

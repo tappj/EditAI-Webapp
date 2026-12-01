@@ -493,9 +493,11 @@ export class NativeVideo {
         ...inputs.flatMap((path) => [...localInput, "-i", path]),
       ];
     if (labels.length) {
+      // Keep the pad finite. FFmpeg 6 can spin on EOF with an unlimited
+      // pad after mixing retimed audio, even with a downstream trim.
       filters.push(
         labels.join("") +
-          `amix=inputs=${labels.length}:normalize=0,apad,atrim=duration=${cursor}[mixed]`,
+          `amix=inputs=${labels.length}:normalize=0,apad=whole_dur=${cursor},atrim=duration=${cursor}[mixed]`,
       );
       args.push(
         "-filter_complex",

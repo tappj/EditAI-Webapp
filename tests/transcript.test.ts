@@ -4,6 +4,8 @@ import {
   normalizeTranscript,
   TranscriptTimingError,
   hasAudioSignal,
+  speechRecoveryWindows,
+  recoveredSpeechWords,
 } from "../lib/editor/transcript.ts";
 import { wavFile } from "../lib/editor/voice.ts";
 
@@ -109,4 +111,32 @@ test("digital silence is detected while the quietest nonzero PCM speech remains 
     true,
   );
   assert.equal(await hasAudioSignal(new Blob(["unknown format"])), true);
+});
+
+
+test("measured uncovered speech schedules isolated, bounded recovery without deleting transcript words", () => {
+  const original = [
+    { text: "Finish.", start: 28.8, end: 29.3 },
+    { text: "The", start: 33.1, end: 33.35 },
+    { text: "end.", start: 33.35, end: 33.8 },
+  ];
+  const regions = [
+    { start: 28.8, end: 29.4 },
+    { start: 31.2, end: 32.8 },
+    { start: 33.1, end: 33.8 },
+    { start: 38.2, end: 38.45 },
+  ];
+  const [window, ...rest] = speechRecoveryWindows(40, original, regions);
+  assert.deepEqual(rest, []);
+  assert.equal(window.start, 30.88);
+  assert.equal(window.end, 33.1);
+  assert.deepEqual(window.gap, { start: 31.2, end: 32.8 });
+  const recovered = [
+    { text: "Possibly", start: 30.4, end: 31.02 },
+    { text: "spoken", start: 31.4, end: 31.9 },
+    { text: "words.", start: 31.9, end: 32.5 },
+    { text: "echo", start: 33.25, end: 33.7 },
+  ];
+  assert.deepEqual(recoveredSpeechWords(recovered, original, window.gap), recovered.slice(1, 3));
+  assert.equal(original[0].text, "Finish.");
 });

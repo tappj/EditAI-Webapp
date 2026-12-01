@@ -1,7 +1,7 @@
 "use client";
 import { t as uiText } from "@/lib/editor/i18n";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Film, Pencil, Trash2 } from "lucide-react";
 import { IconButton } from "./ui";
 import { duration, type Project } from "@/lib/editor/model";
@@ -32,6 +32,7 @@ export function ProjectCard({
   remove: () => void;
   rename?: () => void;
 }) {
+  const badgeID = useId();
   const target = useRef<HTMLButtonElement>(null);
   const [visible, setVisible] = useState(false);
   const [preview, setPreview] = useState("");
@@ -125,6 +126,7 @@ export function ProjectCard({
         className="project-preview"
         onClick={open}
         aria-label={uiText("Open {0}", { 0: p.title })}
+        aria-describedby={p.isNew ? badgeID : undefined}
       >
         {!frameReady && <Film size={38} aria-hidden="true" />}
         {preview && image && (
@@ -154,11 +156,20 @@ export function ProjectCard({
             onError={() => setFrameReady(false)}
           />
         )}
-        <span>{time(duration(p.document))}</span>
+        {p.isNew && (
+          <span id={badgeID} className="project-new-badge">
+            {uiText("New")}
+          </span>
+        )}
+        <span className="project-duration">{time(duration(p.document))}</span>
       </button>
       <div className="project-card-meta">
         <div>
-          <button className="project-card-title" onClick={open}>
+          <button
+            className="project-card-title"
+            aria-describedby={p.isNew ? badgeID : undefined}
+            onClick={open}
+          >
             {p.title}
           </button>
           <small>

@@ -1,4 +1,28 @@
-import { validate, type Document } from "./model.ts";
+import { validate, type Document, type Source } from "./model.ts";
+
+export type ReusableMediaRole = NonNullable<Source["libraryRole"]>;
+
+export function reusableSources(doc: Document, role: ReusableMediaRole) {
+  const main = new Set(doc.segments.map(({ sourceIndex }) => sourceIndex));
+  const layers = new Set((role === "audio" ? doc.audio : doc.overlays)
+    .map(({ sourceIndex }) => sourceIndex));
+  return doc.sources.filter((source, index) => {
+    if (role === "overlay" && source.kind === "audio") return false;
+    if (role === "audio" && source.kind === "image") return false;
+    if (source.libraryRole === role || (role === "audio" && source.kind === "audio"))
+      return true;
+    return layers.has(index) && !main.has(index);
+  });
+}
+
+export function reuseSource(doc: Document, source: Source, role: ReusableMediaRole) {
+  if (doc.sources.some(({ id }) => id === source.id)) return doc;
+  const { id, name, duration, width, height, kind, mime, bytes } = source;
+  return validate({
+    ...doc,
+    sources: [...doc.sources, { id, name, duration, width, height, kind, mime, bytes, libraryRole: role }],
+  });
+}
 
 export function sourceIsUsed(doc: Document, index: number) {
   return [...doc.segments, ...doc.overlays, ...doc.audio].some(

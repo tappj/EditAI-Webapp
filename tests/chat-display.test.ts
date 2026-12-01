@@ -7,4 +7,10 @@ test("assistant bubbles keep a brief first sentence and cap long technical repli
     "Matched your reference.",
   );
   assert.ok(briefChatMessage("word ".repeat(60)).split(/\s+/).length <= 24);
+  assert.equal(
+    briefChatMessage(
+      "Removed all automatic speech captions; your video, audio and manual text remain unchanged.",
+    ),
+    "Removed all automatic speech captions",
+  );
 });

@@ -50,6 +50,11 @@ async function resumeAtAccount(page: import("@playwright/test").Page) {
 }
 async function authenticated(page: import("@playwright/test").Page) {
   await page.route("**/api/session", (r) => r.fulfill({ json: session }));
+  await page.route("**/api/batch/start", (r) =>
+    r.fulfill({ json: {
+      grants: r.request().postDataJSON().items.map(({ job }: { job: string }) => job),
+    } }),
+  );
   await page.route("**/api/projects", (r) =>
     r.fulfill({
       json: r.request().method() === "GET" ? { projects: [] } : { ok: true },
@@ -1046,6 +1051,7 @@ test("real browser upload, split, undo, speed, text, canvas, MP4 export and save
   await expect(page.getByRole("status")).toContainText("MP4 exported");
   await page.getByRole("button", { name: "My Edits", exact: true }).click();
   await expect(page.locator(".project-card")).toHaveCount(1);
+  await expect(page.locator(".project-new-badge")).toHaveCount(0);
   await page.locator(".project-card-title").click();
   await expect(page.locator(".timeline-clip")).toHaveCount(2);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1307,6 +1313,7 @@ test("overlay and imported audio appear in actual exported media", async ({
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
   await sendUpload(page);
   await page
     .getByRole("button", { name: "Overlays workspace", exact: true })
@@ -1357,34 +1364,387 @@ test("overlay and imported audio appear in actual exported media", async ({
   await expect(page.getByRole("status")).toContainText("MP4 exported");
 });
 
+test("reuse adds selected overlay and audio assets without copying the donor timeline", async ({ page }) => {
+  await authenticated(page);
+  let uploads = 0;
+  await page.route("**/api/assets/*", (route) => {
+    if (route.request().method() === "PUT") {
+      uploads++;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.route("**/api/projects/*", (route) => route.fulfill({ json: { ok: true } }));
+  const video = await readFile("outputs/fixture.mp4");
+  const upload = async (name: string) => {
+    await page.locator("input[type=file]").first().setInputFiles({
+      name, mimeType: "video/mp4", buffer: video,
+    });
+    await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+    await sendUpload(page);
+  };
+  const overlays = page.getByRole("button", { name: "Overlays workspace", exact: true });
+  const audio = page.getByRole("button", { name: "Audio workspace", exact: true });
+  const sourceGrid = page.locator(".studio-library .source-grid");
+  const addFromOlderEdit = async (asset: string) => {
+    await page.getByRole("button", { name: "Reuse from another edit", exact: true }).click();
+    await page.getByRole("combobox", { name: "Choose an edit" }).selectOption({ label: "Donor" });
+    await page.getByRole("button", { name: "Reuse " + asset, exact: true }).click();
+    await expect(sourceGrid.getByText(asset, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Already in this edit" })).toBeDisabled();
+  };
+
+  await openStudio(page);
+  await upload("Donor.mp4");
+  await overlays.click();
+  await page.getByRole("button", { name: "Import overlay", exact: true }).click();
+  await expect(page.locator("input[type=file]").nth(1)).toHaveAttribute("accept", "video/*,image/*");
+  await page.locator("input[type=file]").nth(1).setInputFiles([
+    { name: "overlay.png", mimeType: "image/png", buffer: await readFile("outputs/overlay.png") },
+    { name: "Overlay footage.mp4", mimeType: "video/mp4", buffer: video },
+  ]);
+  await expect(page.locator(".overlay-row .sequence-item")).toHaveCount(2);
+  const filters = page.locator(".library-filters");
+  await expect(filters.getByRole("button")).toHaveText(["All", "Videos", "Images"]);
+  await filters.getByRole("button", { name: "Images" }).click();
+  await expect(sourceGrid.locator(".source-card")).toHaveCount(1);
+  await filters.getByRole("button", { name: "Videos" }).click();
+  await expect(sourceGrid.locator(".source-card")).toHaveCount(2);
+  await audio.click();
+  await page.getByRole("button", { name: "Import audio", exact: true }).click();
+  await page.locator("input[type=file]").nth(1).setInputFiles("outputs/music.wav");
+  await expect(page.locator(".audio-row .sequence-item")).toHaveCount(1);
+  await expect.poll(() => uploads).toBe(4);
+
+  await page.getByRole("button", { name: "My Edits", exact: true }).click();
+  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await upload("Destination.mp4");
+  await expect.poll(() => uploads).toBe(5);
+  await overlays.click();
+  await expect(sourceGrid.getByText("overlay.png", { exact: true })).toHaveCount(0);
+  await addFromOlderEdit("overlay.png");
+  await expect(page.getByRole("button", { name: "Reuse Donor.mp4", exact: true })).toHaveCount(0);
+  await expect(page.locator(".overlay-row .sequence-item")).toHaveCount(0);
+  await audio.click();
+  await expect(sourceGrid.getByText("music.wav", { exact: true })).toHaveCount(0);
+  await addFromOlderEdit("music.wav");
+  await expect(page.locator(".audio-row .sequence-item")).toHaveCount(0);
+  expect(uploads).toBe(5);
+
+  await page.getByRole("button", { name: "My Edits", exact: true }).click();
+  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await page.getByRole("button", { name: "Delete Donor", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Open Donor", exact: true })).toHaveCount(0);
+  await openStudio(page);
+  await page.getByRole("button", { name: "Open Destination", exact: true }).click();
+  await overlays.click();
+  await expect(sourceGrid.getByText("overlay.png", { exact: true })).toBeVisible();
+  await expect(sourceGrid.getByText("Overlay footage.mp4", { exact: true })).toHaveCount(0);
+  await audio.click();
+  await expect(sourceGrid.getByText("music.wav", { exact: true })).toBeVisible();
+});
+
+test("home displays six recent edits and the Edits library shows the rest", async ({ page }) => {
+  await authenticated(page);
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Batch\b/ }).click();
+  for (let index = 0; index < 7; index++)
+    await page.locator(".batch-box input").nth(index).setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await page.getByRole("button", { name: "Create 7 projects", exact: true }).click();
+  await expect(page.locator(".project-card")).toHaveCount(7);
+  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await expect(page.locator(".project-card")).toHaveCount(6);
+});
+
 test("batch creates separate persistent editable projects", async ({
   page,
 }) => {
   await authenticated(page);
   await openStudio(page);
   await page.getByRole("button", { name: /^Batch\b/ }).click();
+  const clip = await readFile(join(process.cwd(), "outputs/fixture.mp4"));
   await page
     .locator(".batch-box input")
     .nth(0)
-    .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+    .setInputFiles(
+      ["center", "right", "left"].map((name) => ({
+        name: name + ".mp4",
+        mimeType: "video/mp4",
+        buffer: clip,
+      })),
+    );
   await page
     .locator(".batch-box input")
     .nth(1)
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
-  await expect(page.locator(".batch-thumbnail")).toHaveCount(2);
-  await page.screenshot({ path: "outputs/workflow-batch.png", fullPage: true });
+  const previews = page.locator(".batch-box").first().locator(".batch-thumbnail");
+  await expect(previews).toHaveCount(3);
+  await expect(page.locator(".batch-thumbnail")).toHaveCount(4);
   await expect
     .poll(() =>
-      page
-        .locator(".batch-thumbnail")
-        .first()
-        .evaluate((v: HTMLVideoElement) => v.videoWidth),
+      previews.evaluateAll((videos: HTMLVideoElement[]) =>
+        videos.every((video) => video.readyState >= 2 && !video.seeking),
+      ),
     )
-    .toBeGreaterThan(0);
+    .toBe(true);
+  await page.screenshot({ path: "outputs/workflow-batch.png", fullPage: true });
+  const [center, right, left] = await previews.evaluateAll((videos) =>
+    videos.map((video) => {
+      const { left, right } = video.getBoundingClientRect();
+      return { left, right };
+    }),
+  );
+  expect(right.right).toBeGreaterThan(center.right);
+  expect(left.left).toBeLessThan(center.left);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await previews.evaluateAll((videos) =>
+    videos.every((video) => {
+      const preview = video.getBoundingClientRect();
+      const box = video.closest(".batch-box")!.getBoundingClientRect();
+      return preview.left >= box.left && preview.right <= box.right;
+    }),
+  )).toBe(true);
   await page.getByRole("checkbox", { name: /Auto Cut/ }).uncheck();
   await page.getByRole("button", { name: "Create 2 projects" }).click();
   await expect(page.locator(".project-card")).toHaveCount(2);
+  const firstEdit = page.locator(".project-card").filter({
+    has: page.getByRole("button", { name: "Batch 1 — center", exact: true }),
+  });
+  await expect(page.locator(".project-new-badge")).toHaveCount(2);
+  await firstEdit.locator(".project-card-title").click();
+  await expect(page.locator(".timeline-clip")).toHaveCount(3);
+  await page.getByRole("button", { name: "My Edits", exact: true }).click();
+  await expect(firstEdit.locator(".project-new-badge")).toHaveCount(0);
+  await expect(page.locator(".project-new-badge")).toHaveCount(1);
+  await page.setViewportSize({ width: 1280, height: 792 });
+  await openStudio(page);
+  await page.getByRole("button", { name: "Edits", exact: true }).click();
+  await expect(page.locator(".project-card")).toHaveCount(2);
+  await expect(firstEdit.locator(".project-new-badge")).toHaveCount(0);
+  await expect(page.locator(".project-new-badge")).toHaveCount(1);
 });
+
+test("ten batch videos use batch permissions and save editable captions without cuts", async ({
+  page,
+}) => {
+  await authenticated(page);
+  let transcriptions = 0;
+  let cutRequests = 0;
+  const grants = new Set<string>();
+  await page.route("**/api/ai/transcribe", (route) => {
+    transcriptions++;
+    const headers = route.request().headers();
+    expect(headers["x-editai-batch"]).toBeTruthy();
+    expect(headers["x-editai-batch-source"]).toBeTruthy();
+    grants.add(headers["x-editai-batch"]);
+    return route.fulfill({
+      json: {
+        words: [
+          { word: "Batch", start: 0.3, end: 0.6 },
+          { word: "captions.", start: 0.6, end: 1.1 },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/ai/edit", (route) => {
+    cutRequests++;
+    return route.fulfill({ status: 503, json: { error: "Unexpected cut" } });
+  });
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Batch\b/ }).click();
+  for (let index = 0; index < 10; index++) {
+    if (index >= 7)
+      await page.getByRole("button", { name: "Add another video" }).click();
+    await page
+      .locator(".batch-box input")
+      .nth(index)
+      .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+  }
+  await page.getByRole("checkbox", { name: "Auto Cut" }).uncheck();
+  await page.getByRole("checkbox", { name: "Auto captions" }).check();
+  await page.getByRole("button", { name: "Create 10 projects" }).click();
+  await expect(page.locator(".project-card")).toHaveCount(10, { timeout: 90000 });
+  expect(transcriptions).toBe(10);
+  expect(grants.size).toBe(10);
+  expect(cutRequests).toBe(0);
+  for (const index of [0, 1]) {
+    await page.locator(".project-card-title").nth(index).click();
+    await expect(page.locator(".text-row .sequence-item")).toHaveCount(1);
+    await expect(page.locator(".timeline-clip")).toHaveCount(1);
+    await page.getByRole("button", { name: "My Edits", exact: true }).click();
+  }
+});
+
+test("batch timing recovery resumes only the failed project", async ({ page }) => {
+  await authenticated(page);
+  await page.route("**/api/session", (route) =>
+    route.fulfill({
+      json: { ...session, profile: { ...session.profile, choice: "publik" } },
+    }),
+  );
+  let sources = 0;
+  let recoveryRequests = 0;
+  let initialJobReads = 0;
+  const recoveryGrants: string[] = [];
+  await page.route("**/api/ai/speech-source/*", (route) =>
+    route.fulfill({ json: { id: ++sources === 1 ? "trx_failed_batch" : "trx_ok_batch" } }),
+  );
+  const goodWords = [{ word: "Recovered.", start: 0.4, end: 0.8 }];
+  await page.route("**/api/ai/transcription-job/trx_failed_batch", (route) => {
+    initialJobReads++;
+    return route.fulfill({
+      json: { status: "completed", words: [{ word: "Unaligned", start: 0, end: 0 }] },
+    });
+  });
+  await page.route("**/api/ai/transcription-job/trx_ok_batch", (route) =>
+    route.fulfill({ json: { status: "completed", words: goodWords } }),
+  );
+  await page.route("**/api/ai/transcribe", (route) => {
+    recoveryGrants.push(route.request().headers()["x-editai-batch"]);
+    return ++recoveryRequests === 1
+      ? route.fulfill({ status: 503, json: { error: "Timing recovery interrupted" } })
+      : route.fulfill({ json: { words: goodWords } });
+  });
+
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Batch\b/ }).click();
+  for (const index of [0, 1])
+    await page.locator(".batch-box input").nth(index)
+      .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+  await page.getByRole("checkbox", { name: "Auto Cut" }).uncheck();
+  await page.getByRole("checkbox", { name: "Auto captions" }).check();
+  await page.getByRole("button", { name: "Create 2 projects" }).click();
+  await expect(page.locator(".project-card")).toHaveCount(2);
+  await expect(page.getByRole("status").filter({ hasText: "waiting to continue automatically" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Your captions are ready." })).toBeVisible();
+  expect({ sources, initialJobReads, recoveryRequests }).toEqual({
+    sources: 2,
+    initialJobReads: 1,
+    recoveryRequests: 2,
+  });
+  expect(recoveryGrants[0]).toBeTruthy();
+  expect(recoveryGrants).toEqual([recoveryGrants[0], recoveryGrants[0]]);
+});
+
+test("a rate-limited batch edit resumes after the reset while the next item finishes", async ({ page }) => {
+  await authenticated(page);
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: { ...session, profile: { ...session.profile, choice: "publik" } } }),
+  );
+  let sources = 0, alignmentCalls = 0, completedSourceReads = 0;
+  await page.route("**/api/ai/speech-source/*", (route) =>
+    route.fulfill({ json: { id: ++sources === 1 ? "trx_waiting" : "trx_next" } }),
+  );
+  const words = [{ word: "Recovered.", start: 0.4, end: 0.8 }];
+  await page.route("**/api/ai/transcription-job/trx_waiting", (route) =>
+    route.fulfill({ json: { status: "completed", words: [{ word: "Unaligned", start: 0, end: 0 }] } }),
+  );
+  await page.route("**/api/ai/transcription-job/trx_next", (route) => {
+    completedSourceReads++;
+    return route.fulfill({ json: { status: "completed", words } });
+  });
+  let retryAt = 0;
+  await page.route("**/api/ai/transcribe", (route) => {
+    if (++alignmentCalls === 1) {
+      retryAt = Date.now() + 5500;
+      return route.fulfill({ status: 429, json: { error: "Request limit reached", retryAt } });
+    }
+    expect(Date.now()).toBeGreaterThanOrEqual(retryAt);
+    return route.fulfill({ json: { words } });
+  });
+
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Batch\b/ }).click();
+  for (const index of [0, 1])
+    await page.locator(".batch-box input").nth(index).setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut" }).uncheck();
+  await page.getByRole("checkbox", { name: "Auto captions" }).check();
+  await page.getByRole("button", { name: "Create 2 projects" }).click();
+  await expect(page.getByRole("status").filter({
+    hasText: "1 captioned. 1 waiting to continue automatically",
+  })).toBeVisible();
+  await expect(page.locator(".project-card")).toHaveCount(2);
+  await expect(page.getByRole("status").filter({ hasText: "Your captions are ready." }))
+    .toBeVisible({ timeout: 20000 });
+  expect({ sources, alignmentCalls, completedSourceReads }).toEqual({
+    sources: 2, alignmentCalls: 2, completedSourceReads: 1,
+  });
+});
+
+test("reload during batch admission reuses the manifest and finishes every saved edit", async ({ page }) => {
+  await authenticated(page);
+  const admissions: any[] = [];
+  let unblock!: () => void;
+  const responseLost = new Promise<void>((resolve) => { unblock = resolve; });
+  let transcripts = 0;
+  await page.route("**/api/batch/start", async (route) => {
+    const payload = route.request().postDataJSON();
+    admissions.push(payload);
+    if (admissions.length === 1) await responseLost;
+    await route.fulfill({ json: { grants: payload.items.map(({ job }: { job: string }) => job) } }).catch(() => {});
+  });
+  await page.route("**/api/ai/transcribe", (route) => {
+    transcripts++;
+    expect(route.request().headers()["x-editai-batch"]).toBeTruthy();
+    return route.fulfill({ json: { words: [{word: "Recovered.", start: 0.4, end: 0.8}] } });
+  });
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Batch\b/ }).click();
+  for (const index of [0, 1])
+    await page.locator(".batch-box input").nth(index).setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut" }).uncheck();
+  await page.getByRole("checkbox", { name: "Auto captions" }).check();
+  await page.getByRole("button", { name: "Create 2 projects" }).click();
+  await expect.poll(() => admissions.length).toBe(1);
+  await page.reload();
+  unblock();
+  await expect.poll(() => transcripts, { timeout: 20000 }).toBe(2);
+  expect(admissions).toHaveLength(2);
+  expect(admissions[1]).toEqual(admissions[0]);
+  await expect(page.getByRole("status").filter({ hasText: "Your captions are ready." })).toBeVisible();
+});
+
+for (const cancelOne of [false, true]) {
+test(`explicit ${cancelOne ? "single edit" : "batch"} cancellation stays cancelled after reopening`, async ({ page }) => {
+  await authenticated(page);
+  let requested = 0;
+  let unblock!: () => void;
+  const waiting = new Promise<void>((resolve) => { unblock = resolve; });
+  await page.route("**/api/ai/transcribe", async (route) => {
+    requested++;
+    await waiting;
+    await route.fulfill({ json: { words: [{ word: "Speech.", start: 0.4, end: 0.8 }] } }).catch(() => {});
+  });
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Batch\b/ }).click();
+  for (const index of [0, 1])
+    await page.locator(".batch-box input").nth(index).setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut" }).uncheck();
+  await page.getByRole("checkbox", { name: "Auto captions" }).check();
+  await page.getByRole("button", { name: "Create 2 projects" }).click();
+  await expect.poll(() => requested).toBe(1);
+  await page.getByRole("button", { name: cancelOne ? "Cancel this edit" : "Cancel media processing" }).click();
+  unblock();
+  await expect.poll(() => page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+    const request = indexedDB.open("editai-studio");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const rows = db.transaction("projects").objectStore("projects").getAll();
+      rows.onerror = () => { db.close(); reject(rows.error); };
+      rows.onsuccess = () => {
+        db.close();
+        resolve(rows.result.map((row) => row.firstCutTask?.status).sort());
+      };
+    };
+  }))).toEqual(cancelOne ? ["cancelled", "complete"] : ["cancelled", "cancelled"]);
+  await openStudio(page);
+  await expect(page.locator(".saved-edit-status")).toHaveCount(0);
+  expect(requested).toBe(cancelOne ? 2 : 1);
+});
+}
 
 test("mutation routes reject requests from another origin", async ({
   request,
@@ -1414,12 +1774,14 @@ test("Publik Chirp upload flow creates one resumable word-timestamp job per sour
     r.fulfill({ json: { ok: true } }),
   );
   let jobs = 0,
-    uploads = 0;
+    uploads = 0,
+    transfers = 0;
   await page.route("**/api/ai/speech-source/*", (r) =>
     r.fulfill({ json: { id: null, pending: false } }),
   );
   await page.route("**/api/ai/audio-upload", (r) => {
     uploads++;
+    if (uploads === 1) return r.fulfill({ status: 502, json: { error: "Upload service interrupted" } });
     return r.fulfill({
       json: {
         id: "upl_fixture",
@@ -1432,7 +1794,7 @@ test("Publik Chirp upload flow creates one resumable word-timestamp job per sour
     expect(r.request().headers()["x-upload-ticket"]).toBe(
       "encrypted-fixture-ticket",
     );
-    await r.fulfill({ status: 200, body: "" });
+    await r.fulfill({ status: ++transfers === 1 ? 502 : 200, body: "" });
   });
   await page.route("**/api/ai/transcription-job", (r) => {
     jobs++;
@@ -1469,7 +1831,8 @@ test("Publik Chirp upload flow creates one resumable word-timestamp job per sour
     .click();
   await expect(page.locator(".text-row .sequence-item")).toHaveCount(1);
   expect(jobs).toBe(1);
-  expect(uploads).toBe(1);
+  expect(uploads).toBe(2);
+  expect(transfers).toBe(2);
   await page
     .getByRole("button", { name: "Auto captions workspace", exact: true })
     .click();
@@ -1580,7 +1943,8 @@ test("EditAI chat generates captions from recoverable ASR timing and supports te
 
 test("caption requests on a video without an audio track show only the concise no-audio message", async ({
   page,
-}) => {
+}, testInfo) => {
+  const silentVideo = testInfo.outputPath("no-audio-fixture.mp4");
   execFileSync("ffmpeg", [
     "-y",
     "-v",
@@ -1590,15 +1954,14 @@ test("caption requests on a video without an audio track show only the concise n
     "-c:v",
     "copy",
     "-an",
-    "outputs/no-audio-fixture.mp4",
+    silentVideo,
   ]);
   await authenticated(page);
   await openStudio(page);
   await page
     .locator("input[type=file]")
     .first()
-    .setInputFiles("outputs/no-audio-fixture.mp4");
-  await sendUpload(page);
+    .setInputFiles(silentVideo);
   let transcriptions = 0;
   await page.route("**/api/ai/transcribe", (r) => {
     transcriptions++;
@@ -1607,6 +1970,10 @@ test("caption requests on a video without an audio track show only the concise n
       json: { error: "This route must not be called for missing audio." },
     });
   });
+  await page.getByRole("checkbox", { name: "Add Captions", exact: true }).check();
+  await sendUpload(page);
+  await expect(page.getByRole("status").filter({ hasText: "No speech detected" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await page.route("**/api/ai/chat", (r) =>
     r.fulfill({
       json: {
@@ -1626,6 +1993,106 @@ test("caption requests on a video without an audio track show only the concise n
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
   await expect(page.locator(".text-row .sequence-item")).toHaveCount(0);
   expect(transcriptions).toBe(0);
+});
+
+test("first cut storage interruption keeps the review available and Send can retry", async ({ page }) => {
+  const exceptions: string[] = [];
+  page.on("pageerror", (error) => exceptions.push(error.message));
+  await authenticated(page);
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  const review = page.getByRole("region", { name: "Preview your upload" });
+  const send = review.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeEnabled();
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (this.name === "projects" && value?.firstCutTask?.status === "pending") {
+        IDBObjectStore.prototype.put = put;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText("local storage was interrupted");
+  await expect(review).toBeVisible();
+  await review.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await sendUpload(page);
+  await expect(page.locator(".timeline-clip")).toHaveCount(1);
+  expect(exceptions).toEqual([]);
+});
+
+test("a non-JSON source backup failure leaves the local edit available", async ({ page }) => {
+  await authenticated(page);
+  await page.route("**/api/assets/*", (route) =>
+    route.fulfill({ status: 503, contentType: "text/plain", body: "Storage unavailable" }),
+  );
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await sendUpload(page);
+  await expect(page.getByRole("alert")).toContainText("The original is still on this device.");
+  await expect(page.locator(".timeline-clip")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Export", exact: true })).toBeEnabled();
+});
+
+test("an unreadable cloud backup does not hide saved local edits", async ({ page }) => {
+  const exceptions: string[] = [];
+  page.on("pageerror", (error) => exceptions.push(error.message));
+  await authenticated(page);
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await sendUpload(page);
+  await page.waitForLoadState("networkidle");
+  await page.route("**/api/projects", (route) =>
+    route.fulfill({
+      json: route.request().method() === "GET"
+        ? { projects: [{ id: "invalid-backup", title: "Invalid backup", document: "{" }] }
+        : { ok: true },
+    }),
+  );
+  await openStudio(page);
+  await expect(page.getByRole("alert")).toContainText("Some backed-up projects could not be read");
+  await page.getByRole("button", { name: "Edits", exact: true }).click();
+  await expect(page.locator(".project-card")).toHaveCount(1);
+  await expect(page.locator(".project-card")).toContainText("fixture");
+  expect(exceptions).toEqual([]);
+});
+
+test("Eva recovers its draft and leaves the timeline intact after malformed replies", async ({ page }) => {
+  const exceptions: string[] = [];
+  page.on("pageerror", (error) => exceptions.push(error.message));
+  await authenticated(page);
+  const requests: { messages: unknown[] }[] = [];
+  await page.route("**/api/ai/chat", (route) => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1)
+      return route.fulfill({ contentType: "text/html", body: "<html>Upstream fallback</html>" });
+    if (requests.length === 2)
+      return route.fulfill({ json: { message: "Missing edit operations." } });
+    return route.fulfill({ json: { message: "Your clip is ready to edit.", operations: [] } });
+  });
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await sendUpload(page);
+  await page.getByRole("button", { name: "Open EditAI chat", exact: true }).click();
+  const prompt = page.getByLabel("Message EditAI", { exact: true });
+  await prompt.fill("What can I change?");
+  await prompt.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("could not read the server response");
+  await expect(prompt).toHaveValue("What can I change?");
+  await prompt.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Eva’s reply could not be read");
+  await expect(prompt).toHaveValue("What can I change?");
+  await prompt.press("Enter");
+  await expect(page.getByText("Your clip is ready to edit.", { exact: true })).toBeVisible();
+  await expect(page.locator(".timeline-clip")).toHaveCount(1);
+  expect(requests.map((request) => request.messages)).toEqual([[], [], []]);
+  expect(exceptions).toEqual([]);
 });
 
 test("visual style references attach actual browser-decoded image frames to chat", async ({
@@ -3884,6 +4351,7 @@ test("editable numeric drafts, percentage units, magnetic sliders and independen
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
   await sendUpload(page);
   await expect(
     page.getByRole("button", { name: "Adjust workspace" }),
@@ -4741,6 +5209,20 @@ test("video reference measures motion and audio locally, matches styled safe cap
 }) => {
   test.setTimeout(90000);
   await authenticated(page);
+  const captionStyle = {
+    font: "tiktokClassic",
+    fontWeight: 700,
+    size: 0.08,
+    horizontalPosition: 0.8,
+    verticalPosition: 0.88,
+    textBoxWidth: 0.8,
+    background: "none",
+    outline: "black",
+    outlineWidth: 0.002,
+    shadowOpacity: 0.4,
+    shadowBlur: 0.002,
+    shadowOffset: 0.001,
+  };
   let saved: any,
     request: any,
     speech = 0;
@@ -4755,6 +5237,7 @@ test("video reference measures motion and audio locally, matches styled safe cap
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
   await sendUpload(page);
   await page.locator(".preview-canvas-options > summary").click();
   await page
@@ -4780,6 +5263,20 @@ test("video reference measures motion and audio locally, matches styled safe cap
         message: "Fixture: matched captions and brief emphasis.",
         generateCaptions: true,
         captionFormat: "single",
+        captionStyleCycle: [
+          {
+            ...captionStyle,
+            textColor: { red: 1, green: 0.97, blue: 0.66 },
+            animationIn: "none",
+          },
+          {
+            ...captionStyle,
+            font: "dancingScript",
+            textColor: { red: 1, green: 1, blue: 1 },
+            animationIn: "pop",
+            animationDuration: 0.12,
+          },
+        ],
         operations: [
           {
             kind: "zoomRange",
@@ -4797,25 +5294,18 @@ test("video reference measures motion and audio locally, matches styled safe cap
             value: 0.75,
           },
           {
-            kind: "captionStyle",
-            target: null,
-            scope: "captions",
-            style: {
-              font: "tiktokClassic",
-              fontWeight: 700,
-              size: 0.08,
-              horizontalPosition: 0.8,
-              verticalPosition: 0.88,
-              textBoxWidth: 0.8,
-              background: "white",
-              backgroundColor: { red: 1, green: 1, blue: 1 },
-              backgroundPadding: 0.01,
-              outline: "black",
-              outlineWidth: 0.002,
-              shadowOpacity: 0.4,
-              shadowBlur: 0.002,
-              shadowOffset: 0.001,
-            },
+            kind: "addText",
+            text: "Measured",
+            start: 0,
+            end: 1,
+            style: { verticalPosition: 0.2, animationIn: "slideLeft", animationDuration: 0.3 },
+          },
+          {
+            kind: "addText",
+            text: "Style",
+            start: 0,
+            end: 1,
+            style: { verticalPosition: 0.3, animationIn: "slideRight", animationDuration: 0.3 },
           },
         ],
       },
@@ -4851,11 +5341,9 @@ test("video reference measures motion and audio locally, matches styled safe cap
   );
   expect(speech).toBe(1);
   expect(request.document.words).toHaveLength(3);
-  expect(request.prompt).toContain(
-    "never copy the reference’s title or spoken words",
-  );
-  expect(request.prompt).toContain("slowdowns and zooms");
+  expect(request.prompt).toBe("Use this style reference.");
   expect(request.reference.kind).toBe("video");
+  expect(request.referenceTextMotionV1).toBe(true);
   expect(
     request.reference.textObservations.some((o: any) =>
       /EditA[Il] browser test/.test(o.lines.join(" ")),
@@ -4877,9 +5365,10 @@ test("video reference measures motion and audio locally, matches styled safe cap
   ).toBe(true);
   expect(request.reference.temporal.sampleInterval).toBeLessThan(0.2);
   expect(["measured", "unavailable"]).toContain(request.reference.audio.status);
-  expect(
-    request.reference.frames.find((f: any) => f.role === "motion").times,
-  ).toHaveLength(6);
+  const [entrance, words] = request.reference.frames.filter((f: any) => f.role === "motion");
+  expect(entrance.times).toHaveLength(6);
+  expect(entrance.times[0]).toBe(0);
+  expect(words.times[5] - words.times[0]).toBeGreaterThan(0.3);
   await expect
     .poll(() => saved?.document.segments.map((s: any) => s.speed))
     .toEqual([1, 0.75, 1, 1, 1]);
@@ -4892,10 +5381,17 @@ test("video reference measures motion and audio locally, matches styled safe cap
   expect(saved.document.words.map((w: any) => w.id)).toEqual(
     request.document.words.map((w: any) => w.id),
   );
+  const styledCaptions = saved.document.texts.filter((t: any) => t.kind === "caption");
+  expect(styledCaptions.map((t: any) => [t.text, t.font, t.color, t.animation])).toEqual([
+    ["Measured", "TikTok Sans", "#fff7a8", "none"],
+    ["reference", "Dancing Script", "#ffffff", "pop"],
+    ["style", "TikTok Sans", "#fff7a8", "none"],
+  ]);
+  expect(saved.document.texts.filter((t: any) => t.kind === "text").map((t: any) => t.animation))
+    .toEqual(["slideLeft", "slideRight"]);
   expect(
-    saved.document.texts.every(
+    styledCaptions.every(
       (t: any) =>
-        t.font === "TikTok Sans" &&
         t.fontWeight === 700 &&
         t.x < 0.95 &&
         t.y < 0.88 &&
@@ -4905,6 +5401,203 @@ test("video reference measures motion and audio locally, matches styled safe cap
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
   await expect(page.locator(".text-row .sequence-item")).toHaveCount(0);
+});
+
+test("Eva places editable template boxes independently and near-end play restarts", async ({
+  page,
+}) => {
+  await authenticated(page);
+  let saved: any;
+  let request: any;
+  let speechRequests = 0;
+  await page.route("**/api/ai/transcribe", (r) => {
+    speechRequests++;
+    return r.fulfill({
+      status: 503,
+      json: { error: "Template uses visual evidence" },
+    });
+  });
+  await page.route("**/api/projects", (r) => {
+    if (r.request().method() === "POST") saved = r.request().postDataJSON();
+    return r.fulfill({
+      json: r.request().method() === "GET" ? { projects: [] } : { ok: true },
+    });
+  });
+  const box = (
+    lines: string[],
+    left: number,
+    top: number,
+    right: number,
+    bottom: number,
+  ) => ({
+    lines,
+    left,
+    top,
+    right,
+    bottom,
+    strokeWidth: 0,
+  });
+  await page.route("**/api/ai/chat", (r) => {
+    request = r.request().postDataJSON();
+    return r.fulfill({
+      json: {
+        message:
+          "Added the editable template; this extra confirmation is unnecessary.",
+        generateCaptions: false,
+        operations: [
+          { kind: "removeText", scope: "captions" },
+          {
+            kind: "addText",
+            text: "day\nin my\nlife",
+            start: 0,
+            end: 2,
+            style: { font: "instrumentSerif", alignment: "left", size: 0.28, lineSpacing: -0.6 },
+            referenceBox: {
+              ...box(["day", "in my", "life"], 0.14, 0.27, 0.59, 0.6),
+              lineCenters: [0.327, 0.443, 0.55],
+            },
+          },
+          {
+            kind: "addText",
+            text: "[edition]",
+            start: 0.6,
+            end: 2,
+            style: {
+              font: "tiktokClassic",
+              fontWeight: 700,
+              alignment: "left",
+              size: 0.17,
+            },
+            referenceBox: box(["[rainy day edition]"], 0.32, 0.26, 0.68, 0.285),
+          },
+          {
+            kind: "addText",
+            text: "[role]\n[location]",
+            start: 0.2,
+            end: 2,
+            style: {
+              font: "tiktokClassic",
+              italic: true,
+              alignment: "left",
+              size: 0.17,
+            },
+            referenceBox: box(
+              ["working in tech in", "the Netherlands"],
+              0.14,
+              0.62,
+              0.45,
+              0.662,
+            ),
+          },
+          {
+            kind: "addText",
+            text: "8:30 am - 8:30 pm",
+            start: 0.2,
+            end: 2,
+            style: {
+              font: "tiktokClassic",
+              fontWeight: 700,
+              alignment: "left",
+              size: 0.17,
+            },
+            referenceBox: box(["8:30 am - 8:30 pm"], 0.14, 0.683, 0.465, 0.705),
+          },
+          {
+            kind: "addText",
+            text: "[activity]",
+            start: 2,
+            end: 5,
+            style: { font: "instrumentSerif", size: 0.17 },
+            referenceBox: box(["coffee time"], 0.415, 0.49, 0.585, 0.509),
+          },
+          {
+            kind: "addText",
+            text: "8:30am",
+            start: 2,
+            end: 5,
+            style: { font: "tiktokClassic", fontWeight: 700, size: 0.17 },
+            referenceBox: box(["8:30am"], 0.433, 0.524, 0.565, 0.541),
+          },
+        ],
+        referenceLayouts: [
+          {
+            scope: "text",
+            ...box(["Unrelated shared geometry"], 0.1, 0.1, 0.9, 0.4),
+          },
+        ],
+      },
+    });
+  });
+  await openStudio(page);
+  await page
+    .locator("input[type=file]")
+    .first()
+    .setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await sendUpload(page);
+  await page.locator(".preview-canvas-options > summary").click();
+  await page
+    .getByRole("combobox", { name: "Canvas aspect ratio" })
+    .selectOption("9:16");
+  await page.locator(".preview-canvas-options > summary").click();
+  await page
+    .getByRole("button", { name: "Open EditAI chat", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Add a style reference" }).click();
+  await page
+    .locator("input[type=file]")
+    .nth(2)
+    .setInputFiles("outputs/fixture.mp4");
+  await expect(
+    page.getByRole("button", { name: "Remove reference" }),
+  ).toBeVisible();
+  await page
+    .getByLabel("Message EditAI")
+    .fill(
+      "Clear captions and add a text template matching the reference. Copy the times and leave placeholders.",
+    );
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator(".message.assistant")).toHaveText(
+    "Added the editable template",
+  );
+  expect(request.referenceBoxesV1).toBe(true);
+  expect(request.referenceTextTemplate).toBe(true);
+  expect(speechRequests).toBe(0);
+
+  const playhead = page.getByLabel("Timeline playhead");
+  const end = Number(await playhead.getAttribute("max"));
+  await expect
+    .poll(() => saved?.document.texts.map((t: any) => t.text))
+    .toEqual([
+      "day\nin my\nlife",
+      "[edition]",
+      "[role]\n[location]",
+      "8:30 am - 8:30 pm",
+      "[activity]",
+      "8:30am",
+    ]);
+  const [title, edition, description, range, activity, clock] =
+    saved.document.texts;
+  expect(title.size).toBeGreaterThan(edition.size * 3);
+  expect(title.lineSpacing).toBeGreaterThanOrEqual(-0.20001);
+  expect(title.lineSpacing).toBeLessThanOrEqual(0.05);
+  expect(description.italic).toBe(true);
+  expect(edition.y).toBeLessThan(title.y);
+  expect(title.y).toBeLessThan(description.y);
+  expect(description.y).toBeLessThan(range.y);
+  expect(activity.x).toBeCloseTo(0.5, 1);
+  expect(activity.y).toBeLessThan(clock.y);
+  expect(clock.end).toBeCloseTo(end);
+  expect(saved.document.segments).toHaveLength(1);
+
+  await playhead.fill((end - 0.06).toFixed(2));
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await play.click();
+  await expect.poll(() => playhead.inputValue().then(Number)).toBeLessThan(1);
+  await expect
+    .poll(() => playhead.inputValue().then(Number))
+    .toBeGreaterThan(0.1);
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
 });
 
 test("Publik invalid timing recovers for first-cut and captions without recreating the completed job", async ({
@@ -5043,7 +5736,7 @@ test("Publik speech recovery resumes after a later section fails and keeps accep
   let reads = 0,
     failed = false,
     saved: any;
-  const offsets: number[] = [];
+  const sections: [number, number][] = [];
   await page.route("**/api/projects", (r) => {
     if (r.request().method() === "POST") saved = r.request().postDataJSON();
     return r.fulfill({
@@ -5066,8 +5759,18 @@ test("Publik speech recovery resumes after a later section fails and keeps accep
   await page.route("**/api/ai/transcribe", (r) => {
     const form = r.request().postDataBuffer()!.toString("latin1");
     const offset = Number(/name="offset"\r\n\r\n([^\r]+)/.exec(form)?.[1]);
-    offsets.push(offset);
-    if (offset === 100 && !failed) {
+    const length = Number(/name="length"\r\n\r\n([^\r]+)/.exec(form)?.[1]);
+    sections.push([offset, length]);
+    if (offset === 0 && length === 60)
+      return r.fulfill({
+        status: 413,
+        json: { error: "Fixture: audio section is too large" },
+      });
+    if (offset === 0 && length === 30)
+      return r.fulfill({
+        json: { words: [{ word: "to", start: 0.6, end: 5.94 }] },
+      });
+    if (offset === 15 && !failed) {
       failed = true;
       return r.fulfill({
         status: 503,
@@ -5095,8 +5798,16 @@ test("Publik speech recovery resumes after a later section fails and keeps accep
   );
   await expect
     .poll(() => saved?.document.sources[0].speechAlignment?.until)
-    .toBe(100);
+    .toBe(15);
   const firstIDs = saved.document.words.map((w: any) => w.id);
+  await page.getByRole("button", { name: "My Edits", exact: true }).click();
+  await page.reload();
+  await page.getByRole("button", { name: "Edits", exact: true }).click();
+  await page.locator(".project-card-title").first().click();
+  await expect(page.getByRole("button", { name: "My Edits", exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Auto captions workspace", exact: true })
+    .click();
   await page
     .getByRole("button", { name: "Generate captions", exact: true })
     .click();
@@ -5104,13 +5815,15 @@ test("Publik speech recovery resumes after a later section fails and keeps accep
     timeout: 60000,
   });
   await expect.poll(() => saved?.document.sources[0].transcribed).toBe(true);
-  expect(offsets).toEqual([0, 100, 100]);
+  expect(sections.slice(0, 5)).toEqual([[0, 60], [0, 30], [0, 15], [15, 15], [15, 60]]);
+  expect(sections[5][0]).toBe(75);
   expect(reads).toBe(1);
   expect(saved.document.words.slice(0, 2).map((w: any) => w.id)).toEqual(
     firstIDs,
   );
-  expect(saved.document.words[2].start).toBeCloseTo(100.2);
-  expect(saved.document.words).toHaveLength(4);
+  expect(saved.document.words[2].start).toBeCloseTo(15.2);
+  expect(saved.document.words.some((word: { text: string }) => word.text === "to")).toBe(false);
+  expect(saved.document.words).toHaveLength(6);
 });
 
 test("reference titles keep inline outlines and separate heights while brief chat and sequential captions use distinct rows", async ({
@@ -5129,6 +5842,7 @@ test("reference titles keep inline outlines and separate heights while brief cha
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
   await sendUpload(page);
   await page.locator(".preview-canvas-options > summary").click();
   await page
@@ -5305,6 +6019,90 @@ test("reference titles keep inline outlines and separate heights while brief cha
   ).toBe(true);
 });
 
+test("a stalled preview retains its last frame and recovers without changing the edit", async ({
+  page,
+}) => {
+  test.setTimeout(45_000);
+  await authenticated(page);
+  await openStudio(page);
+  await page
+    .locator("input[type=file]")
+    .first()
+    .setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await sendUpload(page);
+  const preview = page.getByLabel("Video preview", { exact: true });
+  const pixel = () =>
+    preview.evaluate((canvas: HTMLCanvasElement) => [
+      ...canvas
+        .getContext("2d")!
+        .getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data,
+    ]);
+  await expect.poll(async () => (await pixel())[3]).toBe(255);
+  const original = await pixel();
+  expect(original).not.toEqual([16, 18, 22, 255]);
+  const media = page.locator('video[aria-hidden="true"]').first();
+  const stalled = await media.elementHandle();
+  await stalled!.evaluate((video) => {
+    Object.defineProperty(video, "seeking", {
+      value: true,
+      configurable: true,
+    });
+  });
+
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await page.getByRole("button", { name: "Add text", exact: true }).click();
+  await expect(page.locator(".text-row .sequence-item")).toHaveCount(1);
+  expect(await pixel()).toEqual(original);
+  await expect
+    .poll(() => stalled!.evaluate((video) => video.isConnected), {
+      timeout: 9000,
+    })
+    .toBe(false);
+  await expect
+    .poll(() => media.evaluate((video: HTMLVideoElement) => video.readyState))
+    .toBeGreaterThanOrEqual(2);
+
+  await page.evaluate(() => {
+    const original = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      "seeking",
+    )!;
+    Object.defineProperty(HTMLVideoElement.prototype, "seeking", {
+      configurable: true,
+      get() {
+        return (
+          this.getAttribute("aria-hidden") === "true" ||
+          original.get!.call(this)
+        );
+      },
+    });
+  });
+  const playhead = page.getByLabel("Timeline playhead");
+  await playhead.fill("1.15");
+  const retry = page.getByRole("button", {
+    name: "Retry preview",
+    exact: true,
+  });
+  await expect(retry).toBeVisible({ timeout: 13000 });
+  await page.evaluate(() =>
+    Reflect.deleteProperty(HTMLVideoElement.prototype, "seeking"),
+  );
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect
+    .poll(() =>
+      media.evaluate((video: HTMLVideoElement) => ({
+        ready: video.readyState >= 2 && !video.seeking,
+        time: Math.round(video.currentTime * 100),
+      })),
+    )
+    .toEqual({ ready: true, time: 115 });
+  await expect(page.locator(".timeline-clip")).toHaveCount(1);
+  await expect(page.locator(".text-row .sequence-item")).toHaveCount(1);
+  await expect(playhead).toHaveValue("1.15");
+});
+
 test("same-source hard cuts keep decoded color frames and export without animation-frame callbacks", async ({
   page,
 }) => {
@@ -5368,6 +6166,7 @@ test("same-source hard cuts keep decoded color frames and export without animati
       { name: "Color A.mp4", mimeType: "video/mp4", buffer: bytes },
       { name: "Color B.mp4", mimeType: "video/mp4", buffer: bytes },
     ]);
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
   await sendUpload(page);
   await page.route("**/api/ai/chat", (r) => {
     const d = r.request().postDataJSON().document;
@@ -5671,7 +6470,7 @@ test("unavailable local audio analysis saves transcription and retries without d
   await openStudio(page);
   await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
   await page.getByRole("button", {name: "Send", exact: true}).click();
-  await expect(page.getByRole("alert")).toContainText("Audio checking could not finish");
+  await expect(page.getByRole("status").filter({hasText: "EditAI will retry this edit automatically."})).toBeVisible();
   const savedTask = () => page.evaluate(() => new Promise<any>((resolve, reject) => {
     const request = indexedDB.open("editai-studio");
     request.onerror = () => reject(request.error);
@@ -5691,10 +6490,9 @@ test("unavailable local audio analysis saves transcription and retries without d
   const words = latest.document.words;
   await page.unroute("**/speech/**");
   await page.reload();
-  await page.getByRole("button", {name: "Resume editing", exact: true}).click();
   await expect.poll(async () => (await savedTask())?.firstCutTask?.status, {timeout: 120000}).toBe("complete");
   expect(latest.document.words).toEqual(words);
-  expect(latest.document.quietCutVersion).toBe(8);
+  expect(latest.document.quietCutVersion).toBe(11);
   expect(transcriptions).toBe(1);
   expect(edits).toBe(1);
 });
@@ -7177,6 +7975,132 @@ test("narrow text boxes expand for long words and keep resize handles around the
     expect(box!.width).toBeGreaterThan(measured + 3);
     await page.screenshot({ path: `outputs/text-fit-${word}.png` });
   }
+});
+
+test("preview moves manual text independently and links only captions by default", async ({
+  page,
+}) => {
+  await authenticated(page);
+  await page.route("**/api/ai/transcribe", (route) =>
+    route.fulfill({
+      json: {
+        words: [
+          { word: "First", start: 0.01, end: 0.25 },
+          { word: "caption", start: 0.26, end: 0.65 },
+          { word: "Next", start: 1.7, end: 2 },
+          { word: "caption", start: 2.05, end: 2.3 },
+        ],
+      },
+    }),
+  );
+  let saved: any;
+  await page.route("**/api/projects", (route) => {
+    if (route.request().method() === "POST")
+      saved = route.request().postDataJSON();
+    return route.fulfill({
+      json:
+        route.request().method() === "GET" ? { projects: [] } : { ok: true },
+    });
+  });
+  await openStudio(page);
+  await page
+    .locator("input[type=file]")
+    .first()
+    .setInputFiles("outputs/fixture.mp4");
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await page
+    .getByRole("checkbox", { name: "Add Captions", exact: true })
+    .check();
+  await sendUpload(page);
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await page.getByRole("button", { name: "Add text", exact: true }).click();
+  await page.getByLabel("Caption text", { exact: true }).fill("Manual title");
+  await expect
+    .poll(() => saved?.document?.texts.map((t: { text: string }) => t.text))
+    .toEqual(["First caption", "Next caption", "Manual title"]);
+
+  const scope = page.getByRole("checkbox", {
+    name: "Only apply to selected text",
+  });
+  const canvas = (await page
+    .getByLabel("Video preview", { exact: true })
+    .boundingBox())!;
+  const guide = page.locator(".preview-alignment-guide");
+  const positions = () =>
+    saved.document.texts.map(({ x, y }: { x: number; y: number }) => [x, y]);
+  const begin = async (text: string) => {
+    const hit = page.getByRole("button", {
+      name: "Edit text on video: " + text,
+      exact: true,
+    });
+    const box = (await hit.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+  };
+  const moveTo = (x: number, y: number, dx = 0) =>
+    page.mouse.move(
+      canvas.x + canvas.width * x + dx,
+      canvas.y + canvas.height * y,
+    );
+
+  const [first, next] = positions();
+  const captionDefaults = saved.document.captionStyle;
+  await expect(scope).toHaveCount(0);
+  await begin("Manual title");
+  await moveTo(0.7, 0.6, -3);
+  await expect(guide).toHaveAttribute("data-axis", "x");
+  await moveTo(0.7, 0.6, 8);
+  await expect(guide).toHaveAttribute("data-axis", "x");
+  expect((await guide.boundingBox())!.x).toBeCloseTo(
+    canvas.x + canvas.width * 0.7,
+    0,
+  );
+  await moveTo(0.7, 0.6, 15);
+  await expect(guide).toHaveAttribute("data-axis", "y");
+  await moveTo(0.7, 0.6);
+  await page.mouse.up();
+  await expect(guide).toHaveCount(0);
+  await expect.poll(positions).toEqual([first, next, [0.7, 0.6]]);
+  expect(saved.document.captionStyle).toEqual(captionDefaults);
+
+  await begin("First caption");
+  await moveTo(0.5, 0.7);
+  await page.mouse.up();
+  await expect.poll(positions).toEqual([
+    [0.5, 0.7],
+    [0.5, 0.7],
+    [0.7, 0.6],
+  ]);
+  expect(saved.document.captionStyle).toMatchObject({ x: 0.5, y: 0.7 });
+
+  await scope.check();
+  await begin("First caption");
+  await moveTo(0.5, 0.8);
+  await page.mouse.up();
+  await expect.poll(positions).toEqual([
+    [0.5, 0.8],
+    [0.5, 0.7],
+    [0.7, 0.6],
+  ]);
+  expect(saved.document.captionStyle).toMatchObject({ x: 0.5, y: 0.7 });
+
+  await begin("First caption");
+  await moveTo(0.5, 0.5);
+  await expect(guide).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(guide).toHaveCount(0);
+  await expect.poll(positions).toEqual([
+    [0.5, 0.8],
+    [0.5, 0.7],
+    [0.7, 0.6],
+  ]);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(positions).toEqual([
+    [0.5, 0.7],
+    [0.5, 0.7],
+    [0.7, 0.6],
+  ]);
 });
 
 test("preview text drags directly and text/video trim endpoints snap reciprocally", async ({

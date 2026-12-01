@@ -1,4 +1,7 @@
 export const NO_AUDIO = "No audio detected.";
+export function isSpeechRecoveryOffset(seconds: number) {
+  return Number.isInteger(seconds) && seconds >= 0 && seconds % 5 === 0;
+}
 const TOLERANCE = 0.1;
 type TimedText = { start: number; end: number; text: string };
 type Token = TimedText & { index: number };
@@ -7,6 +10,14 @@ export class TranscriptTimingError extends Error {
     super(
       "The speech service did not return usable timing. Your original clip is saved; retry to resume its transcription.",
     );
+  }
+}
+
+/** A single short word spanning several seconds can conceal omitted speech. */
+export function requireEditorialWordTiming(words: TimedText[]) {
+  for (const { text, start, end } of words) {
+    const letters = text.trim().match(/^[\p{P}]*([\p{L}\p{N}]{1,8})[\p{P}]*$/u);
+    if (letters && end - start > 2.5) throw new TranscriptTimingError();
   }
 }
 function seconds(value: unknown) {
@@ -173,4 +184,72 @@ export async function hasAudioSignal(audio: Blob) {
     p += 8 + n + (n % 2);
   }
   return true;
+}
+
+type SpeechRange = { start: number; end: number };
+type RecoveryWindow = SpeechRange & { gap: SpeechRange; stretched?: TimedText };
+
+export function isFocusedSpeechOffset(seconds: number) {
+  return Number.isFinite(seconds) && seconds >= 0 &&
+    Math.abs(seconds * 1000 - Math.round(seconds * 1000)) < 0.001;
+}
+
+// Ask for one voiced island at a time. Including later clean takes in the
+// same audio request can cause the recognizer to omit the earlier launch again.
+export function speechRecoveryWindows(
+  duration: number,
+  words: readonly TimedText[],
+  regions: readonly SpeechRange[],
+) {
+  if (!words.length) return [];
+  const ordered = [...words].sort((a, b) => a.start - b.start);
+  const windows: RecoveryWindow[] = [];
+  const rounded = (n: number) => Math.round(n * 1000) / 1000;
+  const add = (start: number, end: number, at: number, stretched?: TimedText) => {
+    if (!stretched && end - start < 0.42) return;
+    const before = regions[at - 1]?.end ?? 0;
+    const after = regions[at + 1]?.start ?? duration;
+    const from = rounded(Math.max(before, start - 0.32));
+    const to = Math.min(duration, rounded(Math.min(after, end + (stretched ? 1.1 : 0.3))));
+    if (to - from < 0.3 || to - from > 8) return;
+    windows.push({ start: from, end: to, gap: { start, end }, stretched });
+  };
+  let cursor = 0;
+  for (const [at, region] of regions.entries()) {
+    while (cursor < ordered.length && ordered[cursor].end + 0.04 <= region.start)
+      cursor++;
+    let start = region.start;
+    for (let i = cursor; i < ordered.length && ordered[i].start < region.end; i++) {
+      const word = ordered[i];
+      add(start, Math.min(region.end, word.start - 0.04), at);
+      const before = regions[at - 1];
+      if (before && word.end - word.start > 0.9 &&
+          /^[\p{L}]{2,7}$/u.test(word.text.trim()) &&
+          word.text.toLowerCase() !== ordered[i + 1]?.text.toLowerCase() &&
+          word.start < before.end - 0.12 && word.end > region.start + 0.12 &&
+          region.start - before.end >= 0.24)
+        add(region.start, Math.min(region.end, word.end + 0.15), at, word);
+      start = Math.max(start, word.end + 0.04);
+    }
+    add(start, region.end, at);
+  }
+  const weight = (w: RecoveryWindow) => (w.stretched ? 1.4 : 0) + w.gap.end - w.gap.start;
+  return windows.sort((a, b) => weight(b) - weight(a))
+    .slice(0, 7)
+    .sort((a, b) => a.start - b.start);
+}
+
+export function recoveredSpeechWords(
+  candidates: readonly TimedText[],
+  existing: readonly TimedText[],
+  gap: SpeechRange,
+) {
+  return candidates.filter((word) => {
+    const center = (word.start + word.end) / 2;
+    return center >= gap.start - 0.27 && center <= gap.end + 0.24 &&
+      !existing.some((prior) => {
+        const overlap = Math.min(prior.end, word.end) - Math.max(prior.start, word.start);
+        return overlap > (word.end - word.start) * 0.3;
+      });
+  });
 }

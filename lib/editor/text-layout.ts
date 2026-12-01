@@ -1,5 +1,12 @@
 import type { TextLayer } from "./model.ts";
 
+export function textFont(
+  t: Pick<TextLayer, "font" | "fontWeight" | "italic">,
+  size: number,
+) {
+  return `${t.italic ? "italic " : ""}${t.fontWeight ?? 600} ${size}px "${t.font}"`;
+}
+
 // One layout for canvas preview, export, typing and selection handles. Expand a
 // narrow box for whole words; never squeeze glyphs horizontally to fit a box.
 export function textLayout(
@@ -9,7 +16,7 @@ export function textLayout(
   height: number,
 ) {
   const size = t.size * width;
-  ctx.font = `${t.fontWeight ?? 600} ${size}px "${t.font}"`;
+  ctx.font = textFont(t, size);
   if ("letterSpacing" in ctx)
     ctx.letterSpacing = (t.letterSpacing ?? 0) * size + "px";
   const measure = (text: string) => {

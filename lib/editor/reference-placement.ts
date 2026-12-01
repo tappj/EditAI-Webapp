@@ -1,5 +1,5 @@
 import type { Document, TextLayer } from "./model.ts";
-import { textLayout } from "./text-layout.ts";
+import { textFont, textLayout } from "./text-layout.ts";
 // Preserve measured reference layout; these are frame-edge margins, not
 // platform ad-safe insets. Titles and captions retain their independent heights.
 export const SOCIAL_TEXT_AREA = {
@@ -88,17 +88,19 @@ export async function protectReferenceText(
   after: Document,
   width: number,
   height: number,
+  fittedBoxes?: ReadonlySet<string>,
 ) {
   if (width / height > 0.8) return { document: after, adjusted: false };
   const ctx = document.createElement("canvas").getContext("2d")!;
   const changed = after.texts.filter(
     (t) =>
+      !fittedBoxes?.has(t.id) &&
       JSON.stringify(t) !==
-      JSON.stringify(before.texts.find((old) => old.id === t.id)),
+        JSON.stringify(before.texts.find((old) => old.id === t.id)),
   );
   await Promise.all(
-    [...new Set(changed.map((t) => t.font))].map((font) =>
-      document.fonts.load(`600 32px "${font}"`),
+    [...new Set(changed.map((t) => textFont(t, 32)))].map((font) =>
+      document.fonts.load(font),
     ),
   );
   const ids = new Set(changed.map((t) => t.id));

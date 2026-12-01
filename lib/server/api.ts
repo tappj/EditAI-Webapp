@@ -3,6 +3,9 @@ import { onboardingDisplayName } from "../editor/profile";
 import * as defaultPublik from "./publik";
 import { editJobStatus } from "./edit-checkpoints";
 import { sendSupport, supportReport } from "./support";
+import {
+  batchAdmissionPrefix, isBatchRoute, issueBatchGrants, readBatchGrant, requireBatchScope, limitFeature,
+} from "./batch-quota";
 
 import {
   hash,
@@ -18,6 +21,8 @@ import { nativeAiEnvelope, nativeJob, validateAiBody, type AiEngine } from "./ai
 import { validate } from "../editor/model";
 import {
   normalizeTranscript,
+  isSpeechRecoveryOffset,
+  isFocusedSpeechOffset,
   hasAudioSignal,
   NO_AUDIO,
 } from "../editor/transcript";
@@ -228,6 +233,9 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
     try {
       sameOrigin(req);
       const path = new URL(req.url).pathname.replace(/^\/api\//, "");
+      const batchTicket = req.headers.get("x-editai-batch");
+      if (batchTicket !== null && !isBatchRoute(path, req.method))
+        throw new ApiError(403, "This action is unavailable for batch editing.");
       if (path === "health")
         return result({
           ok: true,
@@ -317,7 +325,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           return result(await editJobStatus(db, owner,
             await nativeJob(jobPrefix, envelope.path.slice("ai/edit-job/".length))));
         }
-        await limit(db, "ai:" + owner, 30, 3600);
+        await limit(db, "ai-generation:" + owner, 30, 3600);
         validateAiBody(envelope.path, envelope.request);
         const body = {...envelope.request};
         if (typeof body.jobId === "string") body.jobId = await nativeJob(jobPrefix, body.jobId);
@@ -327,7 +335,12 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
       const { db, s, cookie } = await current(req);
       responseCookie = cookie;
       const ip = await hash(req.headers.get("cf-connecting-ip") || s.id);
-      await limit(db, "http:" + ip, 150, 60);
+      const batchStart = path === "batch/start" && req.method === "POST";
+      if (batchTicket !== null || batchStart)
+        await limit(db, "batch-http:" + ip, 150, 60,
+          "EditAI’s batch request limit was reached. Your work is saved.");
+      else
+        await limit(db, "http:" + ip, 150, 60);
       if (path === "resume" && req.method === "POST") {
         const b = await jsonBody(req);
         const saved = await remembered(req, db);
@@ -509,6 +522,20 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         ]);
       }
       const { key, w, owner } = await identified(db, s);
+      if ((batchStart || batchTicket !== null) && !s.choice)
+        throw new ApiError(403, "Choose how to connect AI first.");
+      if (batchStart)
+        return result(await issueBatchGrants(db, owner, secret(), await jsonBody(req, 25000)));
+      const batch = batchTicket === null
+        ? undefined
+        : await readBatchGrant(db, owner, secret(), batchTicket);
+      const batchSource = req.headers.get("x-editai-batch-source");
+      if (batch && path.startsWith("ai/")) {
+        requireBatchScope(batch.transcribe &&
+          (path === "ai/edit" || path.startsWith("ai/edit-job/")
+            ? batch.autoCut
+            : batchSource !== null && batch.sources.includes(batchSource)));
+      }
       if (path === "support" && req.method === "POST") {
         await limit(db, "support:" + owner, 5, 3600);
         const profile = await db
@@ -681,6 +708,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
       }
       if (path === "projects" && req.method === "POST") {
         const b = await jsonBody(req, 2 * 1024 * 1024);
+        if (batch) requireBatchScope(b?.id === batch.project);
         if (
           typeof b.id !== "string" ||
           !/^[a-f0-9-]{36}$/.test(b.id) ||
@@ -758,6 +786,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           await env.BUCKET?.delete(owner + "/" + row.source_id + ".alignment");
         await db.batch([
           db.prepare("DELETE FROM assets WHERE owner=?").bind(owner),
+          db.prepare("DELETE FROM limits WHERE id>=? AND id<?")
+            .bind(batchAdmissionPrefix(owner), batchAdmissionPrefix(owner) + "~"),
           db.prepare("DELETE FROM projects WHERE owner=?").bind(owner),
           db.prepare("DELETE FROM usage WHERE owner=?").bind(owner),
           db.prepare("DELETE FROM speech_jobs WHERE owner=?").bind(owner),
@@ -805,7 +835,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           return result({ ok: true });
         }
         if (req.method === "PUT") {
-          await limit(db, "upload:" + owner, 60, 3600);
+          if (batch) requireBatchScope(batch.sources.includes(id));
+          await limitFeature(db, owner, "upload", 60, batch);
           const size = Number(req.headers.get("content-length"));
           if (!size || size > 100 * 1024 * 1024)
             throw new ApiError(
@@ -905,7 +936,6 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             400,
             "This upload flow requires a publik connection.",
           );
-        await limit(db, "audio-upload:" + owner, 20, 3600);
         const b = await jsonBody(req, 10000);
         if (
           !Number.isInteger(b.bytes) ||
@@ -916,13 +946,20 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             413,
             "AI audio supports up to 15 minutes per source.",
           );
+        await limitFeature(db, owner, "audio-upload", 20, batch);
         const upload = (
           await publik("/audio/uploads", key, {
             filename: "editai-audio.wav",
             content_type: "audio/wav",
             bytes: b.bytes,
+          }).catch((error) => {
+            if (error instanceof ApiError || req.signal.aborted) throw error;
+            throw new ApiError(502, "Could not prepare the audio upload. Your original video was kept.");
           })
         ).body;
+        if (typeof upload?.id !== "string" || !/^upl_[a-zA-Z0-9_-]{1,160}$/.test(upload.id) ||
+            typeof upload.upload_url !== "string" || !URL.canParse(upload.upload_url))
+          throw new ApiError(502, "Publik did not return a usable audio upload.");
         const url = new URL(upload.upload_url);
         if (
           url.protocol !== "https:" ||
@@ -934,6 +971,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             owner,
             url: url.href,
             bytes: b.bytes,
+            batchJob: batch?.job,
+            batchSource: batch ? batchSource : undefined,
             expires: Date.now() + 600000,
           }),
           secret(),
@@ -961,6 +1000,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         const url = new URL(upload.url);
         if (
           upload.owner !== owner ||
+          upload.batchJob !== batch?.job ||
+          (batch && upload.batchSource !== batchSource) ||
           upload.expires < Date.now() ||
           url.protocol !== "https:" ||
           url.hostname !== "storage.googleapis.com" ||
@@ -1015,6 +1056,9 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             : {}),
           redirect: "manual",
           signal: AbortSignal.any([req.signal, AbortSignal.timeout(120000)]),
+        }).catch((error) => {
+          if (req.signal.aborted) throw error;
+          throw new ApiError(502, "The audio upload connection dropped. Your original video was kept.");
         });
         if (!sent.ok)
           throw new ApiError(
@@ -1026,6 +1070,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
       }
       if (path.startsWith("ai/speech-source/") && req.method === "GET") {
         const sourceId = path.split("/").at(-1)!;
+        if (batch) requireBatchScope(sourceId === batchSource);
         if (!/^[a-f0-9-]{36}$/.test(sourceId))
           throw new ApiError(400, "Invalid source.");
         const job = await db
@@ -1042,6 +1087,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
       }
       if (path === "ai/speech-reset" && req.method === "POST") {
         const b = await jsonBody(req, 10000);
+        if (batch) requireBatchScope(b?.sourceId === batchSource);
         if (
           typeof b.sourceId !== "string" ||
           !/^[a-f0-9-]{36}$/.test(b.sourceId)
@@ -1065,6 +1111,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             "Connect publik and allow AI processing first.",
           );
         const b = await jsonBody(req, 10000);
+        if (batch) requireBatchScope(b?.sourceId === batchSource);
         if (
           typeof b.uploadId !== "string" ||
           !/^upl_[a-zA-Z0-9_-]{1,160}$/.test(b.uploadId) ||
@@ -1085,7 +1132,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             "This transcription request is already being created. Retry shortly to resume it; a second job was not started.",
           );
         }
-        await limit(db, "transcription:" + owner, 20, 3600);
+        await limitFeature(db, owner, "transcription", 20, batch);
         const reservation = await db
           .prepare(
             "INSERT INTO speech_jobs (id,owner,source_id,upload_id,status,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
@@ -1128,7 +1175,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
               .prepare("DELETE FROM speech_jobs WHERE id=?")
               .bind(id)
               .run();
-          throw e;
+          if (e instanceof ApiError || req.signal.aborted) throw e;
+          throw new ApiError(502, "EditAI could not confirm the transcription job. Your original video was kept.");
         }
         await db
           .prepare("UPDATE speech_jobs SET job_id=?,status=? WHERE id=?")
@@ -1141,11 +1189,29 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         if (!/^trx_[a-zA-Z0-9_-]{1,160}$/.test(id))
           throw new ApiError(400, "Invalid transcription job.");
         const owned = await db
-          .prepare("SELECT id FROM speech_jobs WHERE job_id=? AND owner=?")
+          .prepare("SELECT id,source_id FROM speech_jobs WHERE job_id=? AND owner=?")
           .bind(id, owner)
-          .first();
+          .first<{ id: string; source_id: string }>();
         if (!owned) throw new ApiError(404, "Transcription job not found.");
-        const job = (await publik("/audio/transcriptions/" + id, key)).body;
+        if (batch) requireBatchScope(owned.source_id === batchSource);
+        const job = (await publik("/audio/transcriptions/" + id, key).catch((error) => {
+          if (error instanceof ApiError && error.status === 410)
+            return { body: { transcript_deleted: true } };
+          throw error;
+        })).body;
+        if (job?.transcript_deleted) {
+          // Recovery can replace a definitively expired job on the next explicit attempt.
+          await db
+            .prepare("UPDATE speech_jobs SET status='failed' WHERE job_id=? AND owner=?")
+            .bind(id, owner)
+            .run();
+          throw new ApiError(410, "This transcript has expired. Resume editing to transcribe it again.");
+        }
+        if (typeof job?.status !== "string" || !job.status)
+          throw new ApiError(502, "Publik did not return a transcription status. Retry to resume the saved job.");
+        if (job.status === "completed" && !Array.isArray(job.words) &&
+            !Array.isArray(job.segments) && typeof job.text !== "string")
+          throw new ApiError(502, "Publik did not return a readable transcript. Retry to resume the saved job.");
         await db
           .prepare("UPDATE speech_jobs SET status=? WHERE job_id=? AND owner=?")
           .bind(job.status, id, owner)
@@ -1154,11 +1220,6 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           throw new ApiError(
             502,
             job.error?.message || "Transcription failed.",
-          );
-        if (job.transcript_deleted)
-          throw new ApiError(
-            410,
-            "This transcript has expired. Start transcription again.",
           );
         return result({
           id: job.id,
@@ -1175,7 +1236,6 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             403,
             "Allow AI processing in Settings before sending audio.",
           );
-        await limit(db, "ai:" + owner, 30, 3600);
         if (Number(req.headers.get("content-length")) > 4 * 1024 * 1024)
           throw new ApiError(413, "Choose a shorter audio section.");
         const form = await req.formData();
@@ -1183,8 +1243,19 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         if (!(f instanceof File) || f.size > 3900000)
           throw new ApiError(413, "Audio section is too large.");
         const alignmentJob = form.get("alignmentJob");
+        const focused = form.get("gapRecovery") === "1" &&
+          (alignmentJob != null || (batch !== undefined && s.choice === "own_key"));
+        if (batch && alignmentJob != null)
+          requireBatchScope(form.get("sourceId") === batchSource);
         const offset = Number(form.get("offset")),
           length = Number(form.get("length"));
+        if (batch && focused) {
+          requireBatchScope(batch.autoCut);
+          if (alignmentJob == null && (
+            !isFocusedSpeechOffset(offset) || !Number.isFinite(length) ||
+            length <= 0 || length > 8 || offset + length > 900 + 0.000001
+          )) throw new ApiError(400, "Invalid speech recovery section.");
+        }
         let alignmentKey: string | undefined, chunkKey: string | undefined;
         let cachedAlignment:
           { job: string; chunks: Record<string, unknown> } | undefined;
@@ -1196,13 +1267,11 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(alignmentJob) ||
             typeof sourceId !== "string" ||
             !/^[a-f0-9-]{36}$/.test(sourceId) ||
-            !Number.isInteger(offset) ||
-            offset < 0 ||
-            offset % 100 !== 0 ||
+            !(focused ? isFocusedSpeechOffset(offset) : isSpeechRecoveryOffset(offset)) ||
             !Number.isFinite(length) ||
             length <= 0 ||
-            length > 100 ||
-            offset + length > 900
+            length > (focused ? 8 : 100) ||
+            offset + length > 900 + 0.000001
           )
             throw new ApiError(400, "Invalid speech recovery section.");
           const original = await db
@@ -1252,6 +1321,9 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           apiKey = JSON.parse(await decrypt(s.own_key, secret())).key;
           base = "https://api.openai.com/v1";
         }
+        // A cached alignment or a locally rejected audio section never calls
+        // the provider. Meter actual recognition independently of edit planning.
+        await limitFeature(db, owner, focused ? "speech-refinement" : "speech-recognition", 30, batch);
         const r = await fetch(base + "/audio/transcriptions", {
           method: "POST",
           headers: { authorization: `Bearer ${apiKey}` },
@@ -1265,6 +1337,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             b.error?.message || "Speech recognition failed.",
             safePublikURL(b.error?.top_up_url),
           );
+        if (!Array.isArray(b?.words) && !Array.isArray(b?.segments) && typeof b?.text !== "string")
+          throw new ApiError(502, "Speech recognition did not return a readable transcript. Please try again.");
         if (alignmentKey && chunkKey && typeof alignmentJob === "string") {
           let normalized;
           try {
@@ -1295,6 +1369,7 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
       }
       if (path.startsWith("ai/edit-job/") && req.method === "GET") {
         const job = path.slice("ai/edit-job/".length);
+        if (batch) requireBatchScope(batch.job === job);
         if (!/^[a-zA-Z0-9:_-]{1,128}$/.test(job))
           throw new ApiError(400, "Invalid saved edit.");
         return result(await editJobStatus(db, owner, job));
@@ -1305,9 +1380,10 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
             403,
             "Allow AI processing in Settings before sending transcripts.",
           );
-        await limit(db, "ai:" + owner, 30, 3600);
         const b = await jsonBody(req, 2 * 1024 * 1024);
+        if (batch) requireBatchScope(batch.job === b?.jobId);
         validateAiBody(path, b);
+        await limitFeature(db, owner, "ai-generation", 30, batch);
         const ownKey = s.choice === "own_key" && s.own_key
           ? JSON.parse(await decrypt(s.own_key, secret())) : null;
         return result(await aiEngine.run({path, body: b, db, owner, key,
@@ -1317,7 +1393,11 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
     } catch (e) {
       if (e instanceof ApiError)
         return result(
-          { error: e.message, ...(e.url ? { url: e.url } : {}) },
+          {
+            error: e.message,
+            ...(e.url ? { url: e.url } : {}),
+            ...(e.retryAt ? { retryAt: e.retryAt } : {}),
+          },
           e.status,
           responseCookie,
         );

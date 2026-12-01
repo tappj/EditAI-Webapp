@@ -107,11 +107,57 @@ export const loadMedia = async (
     );
   return file;
 };
-export const saveProject = async (p: Project, owner = scope) => {
+export const saveProjects = async (projects: Project[], owner = scope) => {
   await trackSave(async () => {
-    await (await db()).put("projects", { ...p, _owner: owner });
+    const tx = (await db()).transaction("projects", "readwrite");
+    // An unsuccessful request and its transaction can both reject.
+    void tx.done.catch(() => {});
+    for (const p of projects) {
+      const saved = await tx.store.get(p.id);
+      if (saved?._owner === owner && saved.firstCutTask?.status === "cancelled" &&
+          p.firstCutTask && saved.firstCutTask.id === p.firstCutTask.id && p.firstCutTask.status !== "cancelled")
+        continue;
+      // Local badge state survives stale autosaves and restored cloud documents.
+      const isNew = saved?._owner === owner ? saved.isNew ?? p.isNew : p.isNew;
+      await tx.store.put({ ...p, isNew, _owner: owner });
+    }
+    await tx.done;
   });
 };
+export const saveProject = (p: Project, owner = scope) => saveProjects([p], owner);
+export async function restoreProject(project: Project, owner: string) {
+  await trackSave(async () => {
+    const tx = (await db()).transaction("projects", "readwrite");
+    void tx.done.catch(() => {});
+    const local = await tx.store.get(project.id);
+    // Recovery stages reference exact local source-word IDs. A cloud snapshot
+    // can be newer by timestamp even when it has none of those checkpoints.
+    if (!local || (
+      local._owner === owner &&
+      local.updatedAt < project.updatedAt &&
+      !["pending", "failed"].includes(local.firstCutTask?.status ?? "")
+    )) {
+      await tx.store.put({
+        ...project,
+        isNew: local?.isNew,
+        firstCutTask: local?.firstCutTask,
+        _owner: owner,
+      });
+    }
+    await tx.done;
+  });
+}
+export async function dismissProjectNewBadge(id: string, owner = scope) {
+  await trackSave(async () => {
+    const tx = (await db()).transaction("projects", "readwrite");
+    // An unsuccessful request and its transaction can both reject.
+    void tx.done.catch(() => {});
+    const saved = await tx.store.get(id);
+    if (saved?._owner === owner && saved.isNew)
+      await tx.store.put({ ...saved, isNew: false });
+    await tx.done;
+  });
+}
 export const listProjects = async (owner = scope): Promise<Project[]> =>
   ((await (await db()).getAll("projects")) as (Project & { _owner?: string })[])
     .filter((p) => p._owner === owner)
@@ -174,6 +220,7 @@ export const deleteUnusedMedia = async (id: string) => {
     root = owner + ":" + id;
   const media = await d.get("media", root);
   const tx = d.transaction("media", "readwrite");
+  void tx.done.catch(() => {});
   if (media?.format === "editai-media-chunks-v1")
     for (const key of media.keys)
       if (typeof key === "string" && key.startsWith(root + ":chunk:"))

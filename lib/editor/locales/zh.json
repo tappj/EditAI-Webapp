@@ -253,12 +253,13 @@
   "My OpenAI key": "我的 OpenAI 密钥",
   "No matching fonts.": "没有匹配的字体。",
   "No matching media.": "没有匹配的媒体。",
+  "New": "新",
   "No saved edits yet.": "暂无已保存的剪辑。",
   "OUT": "出点",
   "Official Publik telemetry records genuine app use and can be disabled. It includes no footage, transcripts or prompts. No advertising trackers are installed.": "Publik 官方遥测记录真实应用使用情况，并且可以关闭。其中不包含视频素材、转录文本或提示词。未安装广告追踪器。",
   "Onboarding progress": "入门设置进度",
   "One word": "单个词",
-  "Only apply style to selected text": "仅将样式应用到所选文字",
+  "Only apply to selected text": "仅应用到所选文字",
   "Opacity": "不透明度",
   "Open EditAI chat": "打开 EditAI 聊天",
   "Open Publik sign-in": "打开 Publik 登录",
@@ -822,5 +823,12 @@
   "With your permission, EditAI servers process transcripts and reference frames for AI editing and summaries using Publik or your own OpenAI account. Transcription sends extracted audio to your selected provider. AI results may be saved to recover interrupted edits. Your own key is used transiently by the AI service. Provider terms and retention apply. Review edits and captions before sharing.": "经你允许，EditAI 服务器会通过 Publik 或你自己的 OpenAI 账户处理转录文本和参考画面，用于 AI 剪辑和摘要。转录功能会将提取的音频发送给你选择的服务提供商。AI 结果可能会被保存，以恢复中断的剪辑。AI 服务仅临时使用你自己的密钥。适用服务提供商的条款和保留政策。分享前请检查剪辑和字幕。",
   "is not used for these AI requests. EditAI securely forwards your own key to OpenAI for editing and summaries without storing it on the AI service": "不会用于这些 AI 请求。EditAI 会将你自己的密钥安全地转发给 OpenAI，用于剪辑和摘要，不会将其保存在 AI 服务中",
   "Estimated progress": "预计进度",
-  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.": "无法完成音频检查。转录文本已保存。请选择“继续编辑”重试。"
+  "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.": "无法完成音频检查。转录文本已保存。请选择“继续编辑”重试。",
+  "Reuse from another edit": "复用其他剪辑中的素材",
+  "Choose an edit": "选择剪辑",
+  "Already in this edit": "已在当前剪辑中",
+  "Added": "已添加",
+  "Reuse": "复用",
+  "Reuse {0}": "复用{0}",
+  "No reusable media in your other edits yet.": "其他剪辑中暂无可复用的素材。"
 }

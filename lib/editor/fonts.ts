@@ -60,6 +60,14 @@ export const FONTS = [
   "Yesevaone",
 ] as const;
 
+export function evaTextFont(name: string) {
+  if (name === "tiktokClassic") return "TikTok Sans";
+  if (name === "arial" || name === "outlinedArial") return "Arial";
+  const normalize = (value: string) =>
+    value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return FONTS.find((font) => normalize(font) === normalize(name));
+}
+
 // New text uses the official normal-width TikTok Sans variable face.
 // Explicit defaults leave previously saved text settings intact.
 export const DEFAULT_TEXT_STYLE = {

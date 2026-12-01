@@ -4,7 +4,7 @@ import { t as uiText } from "@/lib/editor/i18n";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "./ui";
-function BatchPreview({ file }: { file: File }) {
+function BatchPreview({ file, primary }: { file: File; primary: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const url = URL.createObjectURL(file),
@@ -22,7 +22,8 @@ function BatchPreview({ file }: { file: File }) {
     <video
       ref={video}
       className="batch-thumbnail"
-      aria-label={uiText("{0} preview", { 0: file.name })}
+      aria-label={primary ? uiText("{0} preview", { 0: file.name }) : undefined}
+      aria-hidden={!primary}
       muted
       playsInline
       preload="metadata"
@@ -36,14 +37,21 @@ function BatchPreview({ file }: { file: File }) {
   );
 }
 export function Batch({
+  canUseAI,
   onDone,
 }: {
-  onDone: (groups: File[][], useAI: boolean) => void;
+  canUseAI: boolean;
+  onDone: (
+    groups: File[][],
+    options: { autoCut: boolean; addCaptions: boolean },
+  ) => void;
 }) {
-  const [useAI, setUseAI] = useState(true);
+  const [autoCut, setAutoCut] = useState(true);
+  const [addCaptions, setAddCaptions] = useState(false);
   const [groups, setGroups] = useState<File[][]>(
     Array.from({ length: 7 }, () => []),
   );
+  const selectedGroups = groups.filter((group) => group.length);
   return (
     <main className="dashboard">
       <div className="page-heading">
@@ -63,7 +71,15 @@ export function Batch({
               {uiText("VIDEO ")}
               {String(i + 1).padStart(2, "0")}
             </span>
-            {g.length ? <BatchPreview file={g[0]} /> : <Plus size={25} />}
+            {g.length ? (
+              <div className="batch-preview" data-multiple={g.length > 1}>
+                {g.slice(0, 5).map((file, index) => (
+                  <BatchPreview key={index} file={file} primary={index === 0} />
+                ))}
+              </div>
+            ) : (
+              <Plus size={25} />
+            )}
             <strong>
               {g.length
                 ? g.map((f) => f.name).join(", ")
@@ -94,25 +110,41 @@ export function Batch({
           </button>
         )}
       </div>
-      <label className="checkbox batch-ai">
-        <input
-          type="checkbox"
-          checked={useAI}
-          onChange={(e) => setUseAI(e.target.checked)}
-        />
-        {uiText("Auto Cut")}
-      </label>
+      <div
+        className="batch-options"
+        role="group"
+        aria-label={uiText("Automatic editing options")}
+      >
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={canUseAI && autoCut}
+            disabled={!canUseAI}
+            onChange={(e) => setAutoCut(e.target.checked)}
+          />
+          {uiText("Auto Cut")}
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={canUseAI && addCaptions}
+            disabled={!canUseAI}
+            onChange={(e) => setAddCaptions(e.target.checked)}
+          />
+          {uiText("Auto captions")}
+        </label>
+      </div>
       <Button
-        disabled={groups.filter((g) => g.length).length < 2}
+        disabled={selectedGroups.length < 2}
         onClick={() =>
-          void onDone(
-            groups.filter((g) => g.length),
-            useAI,
-          )
+          onDone(selectedGroups, {
+            autoCut: canUseAI && autoCut,
+            addCaptions: canUseAI && addCaptions,
+          })
         }
       >
         {uiText("Create ")}
-        {groups.filter((g) => g.length).length} {uiText(" projects")}{" "}
+        {selectedGroups.length} {uiText(" projects")}{" "}
         <ArrowRight size={17} />
       </Button>
     </main>

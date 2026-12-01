@@ -114,6 +114,12 @@ https://github.com/ricky0123/vad, https://github.com/microsoft/onnxruntime,
 https://github.com/snakers4/silero-vad. This detector identifies speech activity,
 not medical conditions or a guaranteed sound-event label.
 
+Local throat-clear detection uses Google YAMNet, converted to ONNX by audiojs
+under Apache-2.0. The base model is unchanged by EditAI. EditAI trains a smaller
+classifier on top of its scores using separately sourced CC0 audio. Source and
+conversion information: https://huggingface.co/audiojs/yamnet. The Apache 2.0
+license text is included in LICENSES/Tesseract-Apache-2.0.txt.
+
 Local reference text measurement uses Tesseract.js 7.0.0 and Tesseract.js-core
 7.0.0 (Apache-2.0), plus @tesseract.js-data/eng 1.0.0 (MIT package metadata;
 Tesseract language training data is distributed under Apache-2.0 upstream).

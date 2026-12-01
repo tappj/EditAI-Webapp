@@ -12,6 +12,7 @@ export const MODELS = {
 export class ApiError extends Error {
   status: number;
   url?: string;
+  retryAt?: number;
   constructor(status: number, message: string, url?: string) {
     super(
       String(message)

@@ -12,10 +12,11 @@ import {
 } from "react";
 import { Move } from "lucide-react";
 import { flushSync } from "react-dom";
-import { type Document, type TextLayer, textTiming } from "@/lib/editor/model";
+import { type Document, type TextLayer, isCaptionLayer, textTiming } from "@/lib/editor/model";
 import { appearance, type Appearance } from "@/lib/editor/model";
 import { textLayout } from "@/lib/editor/text-layout";
 import { overlayAspect } from "@/lib/editor/crop";
+import { snapCanvasAxis } from "@/lib/editor/canvas-alignment";
 import {
   breaksResizeLock,
   normalizedDegrees,
@@ -23,11 +24,13 @@ import {
 } from "@/lib/editor/overlay-gesture";
 const clamp = (n: number, min: number, max: number) =>
   Math.max(min, Math.min(max, n));
+type AlignmentGuide = { axis: "x" | "y"; position: number };
 export function PreviewHandles({
   canvas,
   doc,
   id,
   time,
+  onlySelectedText,
   onChange,
   onPreview,
   onSelect,
@@ -36,6 +39,7 @@ export function PreviewHandles({
   doc: Document;
   id: string;
   time: number;
+  onlySelectedText: boolean;
   onChange: (d: Document) => void;
   onPreview: (d: Document) => void;
   onSelect: (id: string, track: "overlays" | "texts") => void;
@@ -49,6 +53,7 @@ export function PreviewHandles({
   const [previewTextId, setPreviewTextId] = useState("");
   const [draft, setDraft] = useState<Document | null>(null);
   const [rotating, setRotating] = useState(false);
+  const [guide, setGuide] = useState<AlignmentGuide | null>(null);
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(
     null,
   );
@@ -67,6 +72,8 @@ export function PreviewHandles({
     angle: number;
     mode: "resize" | "rotate";
     snapped: boolean;
+    snapX?: number;
+    snapY?: number;
     radius: number;
   } | null>(null);
   useEffect(() => {
@@ -201,7 +208,7 @@ export function PreviewHandles({
     };
     drag.current = {
       origin: doc,
-      textId,
+      textId: textId ?? (o ? undefined : t?.id),
       x: e.clientX,
       y: e.clientY,
       base,
@@ -216,9 +223,10 @@ export function PreviewHandles({
   }
   function move(e: PointerEvent<HTMLButtonElement>) {
     const g = drag.current;
-    if (!g) return;
+    if (!g || !bounds.width || !bounds.height) return;
     if (
       o &&
+      !g.textId &&
       g.mode === "resize" &&
       /^(nw|ne|sw|se)$/.test(g.handle) &&
       breaksResizeLock(g, g.center, { x: e.clientX, y: e.clientY })
@@ -242,17 +250,48 @@ export function PreviewHandles({
       );
       setRotating(true);
     }
-    const next = structuredClone(g.base);
-    const layer =
-      next.overlays.find((x) => x.id === id) ||
-      next.texts.find((x) => x.id === (g.textId ?? previewTextId));
-    const original =
-      g.base.overlays.find((x) => x.id === id) ||
-      g.base.texts.find((x) => x.id === (g.textId ?? previewTextId));
-    if (!layer || !original) return;
     const rawX = e.clientX - g.x,
       rawY = e.clientY - g.y;
+    if (g.handle === "move" && g.textId) {
+      if (Math.hypot(rawX, rawY) < 3 && (!g.next || g.next === g.base)) return;
+      const text = g.base.texts.find((item) => item.id === g.textId);
+      if (!text) return;
+      const x = clamp(text.x + rawX / bounds.width, 0, 1);
+      const y = clamp(text.y + rawY / bounds.height, 0, 1);
+      g.snapX = snapCanvasAxis(x, bounds.width, g.snapX);
+      g.snapY = snapCanvasAxis(y, bounds.height, g.snapY);
+      const position = { x: g.snapX ?? x, y: g.snapY ?? y };
+      const vertical = g.snapX !== undefined &&
+        (g.snapY === undefined || Math.abs(rawX) >= Math.abs(rawY));
+      setGuide(vertical
+        ? { axis: "x", position: position.x }
+        : g.snapY !== undefined ? { axis: "y", position: position.y } : null);
+      const moveCaptions = !onlySelectedText && isCaptionLayer(text);
+      const next = {
+        ...g.base,
+        texts: g.base.texts.map((item) =>
+          item.id === g.textId || (moveCaptions && isCaptionLayer(item))
+            ? { ...item, ...position }
+            : item,
+        ),
+        captionStyle: moveCaptions
+          ? { ...g.base.captionStyle, ...position }
+          : g.base.captionStyle,
+      };
+      g.next = next;
+      setDraft(next);
+      onPreview(next);
+      return;
+    }
     if (Math.hypot(rawX, rawY) < 3) return;
+    const next = structuredClone(g.base);
+    const layer = g.textId
+      ? next.texts.find((x) => x.id === g.textId)
+      : next.overlays.find((x) => x.id === id);
+    const original = g.textId
+      ? g.base.texts.find((x) => x.id === g.textId)
+      : g.base.overlays.find((x) => x.id === id);
+    if (!layer || !original) return;
     const radians =
       "width" in original ? ((original.rotation ?? 0) * Math.PI) / 180 : 0;
     const cos = Math.cos(radians),
@@ -377,8 +416,10 @@ export function PreviewHandles({
       const g = drag.current;
       drag.current = null;
       setRotating(false);
+      setGuide(null);
       setDraft(null);
-      if (g?.next && !cancel && g.origin === doc) onChange(g.next);
+      if (g?.next && !cancel && g.origin === doc)
+        onChange(g.textId && g.handle === "move" ? structuredClone(g.next) : g.next);
       else onPreview(doc);
     },
     [doc, onChange, onPreview],
@@ -465,6 +506,16 @@ export function PreviewHandles({
 
   return (
     <>
+      {guide && (
+        <div
+          className="preview-alignment-guide"
+          aria-hidden="true"
+          data-axis={guide.axis}
+          style={guide.axis === "x"
+            ? { left: bounds.left + guide.position * bounds.width, top: bounds.top, height: bounds.height }
+            : { left: bounds.left, top: bounds.top + guide.position * bounds.height, width: bounds.width }}
+        />
+      )}
       {d.overlays
         .filter((overlay) => time >= overlay.start && time < overlay.end)
         .map((overlay) => (
@@ -505,7 +556,8 @@ export function PreviewHandles({
             }}
             onPointerMove={move}
             onPointerUp={() => {
-              const moved = drag.current?.next;
+              if (!drag.current) return;
+              const moved = drag.current.next;
               finish();
               if (!moved) editText(text.id);
             }}
@@ -555,6 +607,7 @@ export function PreviewHandles({
               style={{
                 fontFamily: `"${t?.font || "TikTok Sans"}"`,
                 fontWeight: t?.fontWeight ?? 600,
+                fontStyle: t?.italic ? "italic" : "normal",
                 fontOpticalSizing: "none",
                 fontSize:
                   typingLayout?.size ?? (t?.size ?? 0.055) * bounds.width,
@@ -616,11 +669,15 @@ export function PreviewHandles({
               onPointerDown={(e) => begin(e, "move")}
               onPointerMove={move}
               onPointerUp={() => {
-                const moved = drag.current?.next;
+                if (!drag.current) return;
+                const moved = drag.current.next;
                 finish();
                 if (!moved && t) editText(t.id);
               }}
               onPointerCancel={() => finish(true)}
+              onLostPointerCapture={() => {
+                if (drag.current) finish(true);
+              }}
             />
           )}
           {["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((handle) => (

@@ -107,6 +107,24 @@ held-out set out of prompts and training. Promote a trained candidate only when
 it outperforms the baseline on unwanted-event recall **and** speech preservation.
 One recording cannot establish that a trained detector generalizes.
 
+### Local throat-clear classifier
+
+Audio analysis version 9 adds a small trained classifier on top of frozen YAMNet
+scores. The fitting sources are seven Freesound throat-clear recordings
+(240374, 323510, 532425, 565866, 822496, 842385, 854748) and four independent
+speech recordings (567110, 752370, 805913, 853187). Training assigns weight by
+recording. Window placements from the same recording stay together during
+leave-one-recording-out checks. The pinned ONNX conversion and license are
+listed in THIRD_PARTY_NOTICES.md.
+
+The app scores short acoustically isolated sounds outside protected transcript
+timings. Two of three window placements must agree before the edit removes a
+sound. The detector abstains when an event touches timed speech or inference
+fails. Sample 4 and its seven owner-marked events were excluded from fitting.
+These examples validate the local Sample 4 acceptance case. Broader testing
+across microphones, speakers, music, breath, dialogue, and omitted utterances
+remains necessary before treating this classifier as ready for release.
+
 ## Verification and review artifact
 
 The candidate was rendered using the actual desktop NativeVideo/FFmpeg pipeline,
@@ -176,3 +194,63 @@ stage outcomes, and final intervals when comparing experiments.
 
 References: [Publik tiers and actual-model headers](https://publikhq.com/developers),
 [generation reproducibility limits](https://developers.openai.com/cookbook/examples/reproducible_outputs_with_the_seed_parameter).
+
+## Follow-up on the latest batch export
+
+The supplied 77.4-second export retained a separated quantifier, a shorter
+delivery immediately before its extended replacement, a repeated connector, and
+two abandoned conditional launches. It also spliced the beginning of a repeated
+comparison to the end of the complete delivery. The caption track had gaps over
+the duplicate and part of the valid delivery. Audio correlation, sampled video
+frames, local ASR, and OCR of the visible captions were used to locate the
+issues. Source-specific evidence stays in the ignored audit directory.
+
+The local selection pipeline now checks consecutive retained launches from the
+end toward the start, so a removed take cannot become replacement evidence for
+another cut. Exact long-prefix matches and short interrupted grammatical leads
+require continuous retained replacement words. An approximate clipped syllable
+requires evidence of another rejected launch. Intentional count-up jokes and
+speaker changes remain protected. The stitched-take check requires a matching
+long prefix and shared continuation in the original before it switches to one
+complete delivery. The audio pass removes a short island containing only the
+tail of a rejected word plus adjacent quiet audio, while separately detected
+speech still protects the island.
+
+The native offline replay uses the previous genuine timed transcript and
+reconstructs the supplied selection from its audio and frames. The replay
+produced a 64.3-second H.264/AAC video with 15 retained segments, no segment
+shorter than 1.87 seconds and 42 generated caption cues. Independent local ASR
+confirmed one coherent version of the repeated lines in the rendered audio.
+The replay did not involve a fresh model response. The genuine local desktop
+session was at sign-in, so no new paid provider request was made. Prompt
+instructions and selection checks changed. Model weights were not trained.
+
+## Signed-in one-shot follow-up
+
+The first live upload showed that the same source could receive a transcript
+with omitted speech and timestamps that covered silence. Cut selection could
+not compare the omitted launches, and the local audio pass correctly protected
+them while their identity was unknown. A bounded recovery pass now sends small
+candidate speech islands for recognition before automatic cut selection.
+Allowance for actual recognition is separate from edit planning, and reads of
+accepted alignment sections reuse cached results. Resumed sources rebuild audio
+evidence when earlier checkpoints predate the current analysis.
+
+The audio pass uses measured onsets and endings to distinguish padded
+timestamps from speech. It preserves a retained syllable where separate voiced
+regions establish a safer join. The existing non-speech classifier can score a
+short independently bounded island outside timed words. That path requires
+agreement across all three placements and keeps the same fitted threshold.
+A short retained ending can borrow verified quiet from the end of the source.
+
+The verified live local run used the original recording with Auto Cut and Add
+Captions selected and one Send. The saved timeline was reopened only to export
+after a separate optional source-backup warning. The original recording and
+timeline were not changed between Send and export. The actual 1080 × 1920
+H.264/AAC export is 66.033 seconds with 15 clips and 43 burned-in caption
+cues. The shortest timeline clip is 1.59 seconds. Both owner-confirmed noise
+probes are outside the retained timeline. Independent local recognition and
+caption frame checks confirm that the previously repeated lines and false
+starts are gone. At -35 dB the longest detected quiet run is 0.475 seconds.
+The private store lacked space for another copy of the source. A non-JSON
+backup rejection now reports that the original remains available locally.

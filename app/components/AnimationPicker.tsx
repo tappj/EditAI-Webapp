@@ -46,7 +46,7 @@ function MotionSample({
         return {
           offset: t / (duration + 0.7),
           opacity: motion.opacity,
-          transform: `translateY(${motion.offsetY * (media ? 46 : 300)}px) scale(${motion.scale})`,
+          transform: `translate(${motion.offsetX * 62}px, ${motion.offsetY * (media ? 46 : 300)}px) scale(${motion.scale})`,
           filter: `blur(${motion.blur * 0.12}px)`,
           clipPath: `inset(0 ${(1 - motion.visibleCharacters / 4) * 100}% 0 0)`,
         };
@@ -119,7 +119,10 @@ export function AnimationPicker({
               {preview || uiText("Text")}
             </MotionSample>
             <span>
-              {uiText(animation[0].toUpperCase() + animation.slice(1))}
+              {uiText(
+                animation[0].toUpperCase() +
+                  animation.slice(1).replace(/([A-Z])/g, " $1").toLowerCase(),
+              )}
             </span>
           </button>
         ))}

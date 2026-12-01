@@ -10,10 +10,110 @@ import {
   newDocument,
   newSegment,
   applyAutomaticCuts,
+  captions,
   validate,
   type Document,
 } from "../lib/editor/model.ts";
 import { removeUnusedSource } from "../lib/editor/library.ts";
+import { isolatedAudioEvents } from "../lib/editor/throat-clears.ts";
+
+test("acoustic classification receives isolated sounds outside protected words", () => {
+  const samples = new Float32Array(16000 * 2);
+  samples.fill(0.12, 16000 * 0.36, 16000 * 0.62);
+  samples.fill(0.12, 16000 * 1.1, 16000 * 1.42);
+  const words = [{ start: 0.64, end: 0.85 }];
+  assert.deepEqual(isolatedAudioEvents(samples, 16000, words), [
+    { start: 1.1, end: 1.42 },
+  ]);
+  assert.deepEqual(isolatedAudioEvents(samples, 16000, []), []);
+});
+
+test("automatic cuts discard a sub-second tail between a rejected take and a measured noise cut", () => {
+  const doc = fixture(9);
+  doc.quietCutVersion = 9;
+  doc.words = [
+    { id: "first", clip: 0, start: 1, end: 1.3, text: "First." },
+    { id: "rejected", clip: 0, start: 4.2, end: 4.36, text: "Wrong-" },
+    { id: "last", clip: 0, start: 6, end: 6.3, text: "Next." },
+  ];
+  doc.wordAudioBounds = { rejected: { start: 4.15, end: 4.555 } };
+  doc.speechRegions = [{ clip: 0, start: 3.952, end: 4.72 }];
+  doc.quietCuts = [{ clip: 0, start: 4.715, end: 5.6 }];
+  const result = applyAutomaticCuts(doc, [
+    { clip: 0, start: 2.8, end: 4.36 },
+    ...doc.quietCuts,
+  ]);
+  assert.ok(!result.segments.some((s) => s.start < 5.6 && s.end > 4.5));
+  assert.ok(covers(result, 1, 1.3));
+  assert.ok(covers(result, 6, 6.3));
+  assert.ok(result.segments.every((s) => (s.end - s.start) / s.speed >= 1));
+});
+
+test("a short independent utterance gets enough source context without restoring the rejected word", () => {
+  const doc = fixture(6);
+  doc.quietCutVersion = 9;
+  doc.words = [
+    { id: "no", clip: 0, start: 0.08, end: 0.15, text: "No." },
+    { id: "rejected", clip: 0, start: 1.4, end: 1.8, text: "Wrong" },
+    { id: "next", clip: 0, start: 4.3, end: 4.6, text: "Next." },
+  ];
+  doc.speechRegions = [{ clip: 0, start: 0.045, end: 0.18 }];
+  const result = applyAutomaticCuts(doc, [{ clip: 0, start: 0.3, end: 4 }]);
+  assert.ok(covers(result, 0.045, 0.18));
+  assert.ok(!result.segments.some((s) => s.start < 1.8 && s.end > 1.4));
+  assert.ok(result.segments.every((s) => (s.end - s.start) / s.speed >= 1));
+});
+
+test("one-shot editing drops isolated connectors and starts captions at the complete next phrase", () => {
+  for (const [connector, nextWord, stalled] of [
+    ["So,", "If", false],
+    ["and", "Then", true],
+  ] as const) {
+    const doc = fixture(9);
+    doc.quietCutVersion = 9;
+    doc.words = [
+      { id: "prior", clip: 0, start: 1.6, end: 1.9, text: "Finished." },
+      {
+        id: "connector",
+        clip: 0,
+        start: stalled ? 1.95 : 3.1,
+        end: stalled ? 2.1 : 3.25,
+        text: connector,
+      },
+      { id: "next", clip: 0, start: 5.05, end: 5.2, text: nextWord },
+      { id: "you", clip: 0, start: 5.2, end: 5.3, text: "you" },
+      { id: "know", clip: 0, start: 5.3, end: 5.6, text: "know." },
+    ];
+    doc.speechRegions = [{ clip: 0, start: 3.08, end: 3.28 }];
+    doc.quietCuts = [
+      { clip: 0, start: 2.2, end: 3.05 },
+      { clip: 0, start: 3.3, end: 5 },
+    ];
+    const result = captions(applyAutomaticCuts(doc, doc.quietCuts));
+    assert.deepEqual(result.segments.map(({ start, end }) => [start, end]), [
+      [0, 2.2],
+      [5, 9],
+    ]);
+    assert.deepEqual(result.texts.map(({ text }) => text), [
+      "Finished.",
+      nextWord + " you know.",
+    ]);
+    assert.deepEqual(result.words, doc.words);
+  }
+});
+
+test("caption generation assigns a word that straddles a split to one clip only", () => {
+  const doc = fixture(5);
+  doc.segments = [
+    { ...doc.segments[0], end: 2 },
+    { ...newSegment(0, 5), start: 2 },
+  ];
+  doc.words = [{ id: "cut-and", clip: 0, start: 1.97, end: 2.21, text: "and" }];
+  const out = captions(doc, "single");
+  assert.equal(out.texts.length, 1);
+  assert.equal(out.texts[0].anchor?.segmentId, doc.segments[1].id);
+  assert.equal(out.texts[0].start, 2);
+});
 
 test("first cuts require completed audio analysis, including on recovery", () => {
   const doc = fixture();
@@ -21,7 +121,7 @@ test("first cuts require completed audio analysis, including on recovery", () =>
     doc.quietCutVersion = version;
     assert.throws(
       () => requireAudioAnalysis(doc, 8),
-      /transcript is saved.*Resume editing/,
+      { message: /transcript is saved/, status: 503 },
     );
   }
   doc.quietCutVersion = 8;
@@ -405,4 +505,58 @@ test("removing unused media remaps speech evidence without rewriting surviving w
   );
   assert.equal(result.segments[0].sourceIndex, 0);
   assert.deepEqual(doc, original);
+});
+
+test("short islands with only a rejected word tail and trailing silence are removed", () => {
+  const doc = fixture();
+  doc.quietCutVersion = 9;
+  doc.words.splice(1, 0, {
+    id: "rejected-tail", clip: 0, start: 1.4, end: 2.0, text: "Wrong."
+  });
+  const rejected = { clip: 0, start: 1.4, end: 2.0 };
+  doc.quietCuts = [{ clip: 0, start: 2.31, end: 5.1 }];
+  doc.speechRegions = [{ clip: 0, start: 1.4, end: 2.14 }];
+  const result = applyAutomaticCuts(doc, [rejected, ...doc.quietCuts]);
+  assert.ok(!result.segments.some((segment) => segment.start >= 2 && segment.end <= 2.31));
+  assert.deepEqual(result.words, doc.words);
+
+  doc.speechRegions.push({ clip: 0, start: 2.17, end: 2.30 });
+  const protectedSpeech = applyAutomaticCuts(doc, [rejected, ...doc.quietCuts]);
+  assert.ok(covers(protectedSpeech, 2.17, 2.30));
+});
+
+test("a falsely early timestamp cannot protect a rejected subsecond fragment", () => {
+  const doc = fixture(8);
+  doc.quietCutVersion = 11;
+  doc.words = [
+    { id: "one", clip: 0, start: 1.0, end: 1.4, text: "First" },
+    { id: "rejected", clip: 0, start: 2.0, end: 2.65, text: "Start" },
+    { id: "next", clip: 0, start: 2.65, end: 3.7, text: "Next" },
+  ];
+  doc.wordAudioBounds = { next: { start: 3.22, end: 3.76, leadingSpeech: true } };
+  doc.speechRegions = [
+    { clip: 0, start: 2.11, end: 2.73 },
+    { clip: 0, start: 3.25, end: 3.75 },
+  ];
+  doc.quietCuts = [{ clip: 0, start: 2.8, end: 3.22 }];
+  const edited = applyAutomaticCuts(doc, [{ clip: 0, start: 2, end: 2.65 }, ...doc.quietCuts]);
+  assert.ok(!edited.segments.some((segment) => segment.start >= 2.65 && segment.end <= 2.8));
+  assert.ok(covers(edited, 3.25, 3.7));
+  assert.deepEqual(edited.words, doc.words);
+});
+
+test("a complete short ending can borrow measured quiet to reach one second", () => {
+  const doc = fixture(8);
+  doc.quietCutVersion = 11;
+  doc.words = [
+    { id: "one", clip: 0, start: 1, end: 1.5, text: "First" },
+    { id: "rejected", clip: 0, start: 3, end: 6.5, text: "Wrong" },
+    { id: "last", clip: 0, start: 6.72, end: 7.52, text: "Ending." },
+  ];
+  doc.quietCuts = [{ clip: 0, start: 7.56, end: 7.98 }];
+  doc.speechRegions = [{ clip: 0, start: 6.72, end: 7.52 }];
+  const edited = applyAutomaticCuts(doc, [{ clip: 0, start: 2, end: 6.68 }, ...doc.quietCuts]);
+  assert.ok(covers(edited, 6.72, 7.52));
+  assert.ok(edited.segments.at(-1)!.end - edited.segments.at(-1)!.start >= 1 - 1e-6);
+  assert.ok(!edited.segments.some((segment) => segment.start < 6.5 && segment.end > 3));
 });

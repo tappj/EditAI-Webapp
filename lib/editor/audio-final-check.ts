@@ -5,9 +5,9 @@ export type AudioRange = { start: number; end: number };
  * analysis. The caller persists genuine transcription before this check. */
 export function requireAudioAnalysis(document: Document, version: number) {
   if (document.quietCutVersion !== version)
-    throw Error(
-      "Audio checking could not finish. Your transcript is saved. Select Resume editing to retry.",
-    );
+    throw Object.assign(Error("Audio checking could not finish. Your transcript is saved."), {
+      status: 503,
+    });
 }
 const valid = (range: AudioRange) =>
   !!range &&

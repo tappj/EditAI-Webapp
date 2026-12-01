@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { reusableSources, reuseSource } from "../lib/editor/library.ts";
+import { placeSource } from "../lib/editor/placement.ts";
 import {
   newDocument,
   newSegment,
@@ -8,6 +10,7 @@ import {
   captions,
   textTiming,
   applyCuts,
+  planCuts,
   duplicate,
   applyOperations,
   validate,
@@ -34,6 +37,39 @@ function fixture() {
   ];
   return d;
 }
+test("reuse recognizes legacy overlay media and keeps original speech state project-local", () => {
+  const donor = fixture();
+  const overlay = { ...donor.sources[0], id: crypto.randomUUID(), transcribed: true };
+  donor.sources.push(overlay);
+  placeSource(donor, 1, { track: "overlays", time: 1 });
+  placeSource(donor, 0, { track: "audio", time: 1 });
+  assert.deepEqual(reusableSources(donor, "overlay").map(({ id }) => id), [overlay.id]);
+  assert.deepEqual(reusableSources(donor, "audio"), []);
+
+  const destination = fixture();
+  const next = reuseSource(destination, overlay, "overlay");
+  assert.equal(next.sources.at(-1)?.id, overlay.id);
+  assert.equal(next.sources.at(-1)?.transcribed, undefined);
+  assert.deepEqual(next.words, destination.words);
+  assert.deepEqual(next.segments, destination.segments);
+  assert.deepEqual(next.overlays, []);
+  assert.equal(reuseSource(next, overlay, "overlay"), next);
+});
+test("automatic cut plans distinguish an empty cut list from an unreadable or unsafe result", () => {
+  const d = fixture();
+  assert.deepEqual(planCuts(d, { cuts: [] }), []);
+  assert.deepEqual(planCuts(d, { cuts: [{ firstWord: "0:0", lastWord: "0:1" }] }), [
+    { clip: 0, start: 0.2, end: 1.2 },
+  ]);
+  for (const plan of [null, {}, { cuts: "unreadable" }])
+    assert.throws(() => planCuts(d, plan), /could not read the proposed cuts/);
+  for (const cut of [
+    null,
+    { firstWord: "0:2", lastWord: "0:0" },
+    { firstWord: "stale", lastWord: "0:0" },
+  ])
+    assert.throws(() => planCuts(d, { cuts: [cut] }), /unsafe cut/);
+});
 test("free overlay rotation validates, survives editing and resets without changing speech", () => {
   const d = fixture();
   const id = crypto.randomUUID();
@@ -686,13 +722,15 @@ test("audio source drops honor the hovered lane and reject a collision", async (
 });
 
 test("saved speech recovery cursors require a valid job and complete section boundaries", () => {
-  for (const until of [0, 10]) {
+  for (const until of [0, 5, 15, 30, 60, 100, 124.905]) {
     const d = fixture();
+    d.sources[0].duration = 124.905;
     d.sources[0].speechAlignment = { job: "trx_fixture", until };
     assert.doesNotThrow(() => validate(d));
   }
-  for (const until of [-1, 0.1, 9, 100, Infinity]) {
+  for (const until of [-1, 0.1, 9, 131, 124.9, 125, Infinity]) {
     const d = fixture();
+    d.sources[0].duration = 124.905;
     d.sources[0].speechAlignment = { job: "trx_fixture", until };
     assert.throws(() => validate(d), /recovery state/);
   }
@@ -838,6 +876,21 @@ test("explicit cough annotation cannot protect a wordless micro-clip, while the 
   d.words.at(-1)!.text = "cough";
   const spoken = applyAutomaticCuts(d, cuts);
   assert.ok(spoken.segments.some((s) => s.start <= 2.02 && s.end >= 2.14));
+});
+
+test("timed throat and mic-noise labels remove isolated events while preserving overlapping speech", async () => {
+  const { applyAutomaticCuts, captions } = await import("../lib/editor/model.ts");
+  const d = fixture();
+  d.words.push(
+    { id: "throat", clip: 0, start: 2, end: 2.4, text: "(clearing their throat)" },
+    { id: "blow", clip: 0, start: 3, end: 3.3, text: "[blowing into the mic]" },
+    { id: "voice", clip: 0, start: 3.1, end: 3.2, text: "No." },
+  );
+  d.speechRegions = [{ clip: 0, start: 1.99, end: 2.41 }];
+  const out = applyAutomaticCuts(d, []);
+  assert.ok(!out.segments.some((s) => s.start < 2.4 && s.end > 2));
+  assert.ok(out.segments.some((s) => s.start < 3.1 && s.end > 3.2));
+  assert.ok(!captions(out).texts.some((t) => /throat|blowing/.test(t.text)));
 });
 
 test("automatic cleanup restores context rather than dropping a spoken island below the minimum clip length", async () => {

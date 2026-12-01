@@ -21,6 +21,9 @@ import { firstCutProgress } from "@/lib/editor/job-progress";
 import { briefChatMessage } from "@/lib/editor/chat-display";
 import {
   normalizeTranscript,
+  requireEditorialWordTiming,
+  speechRecoveryWindows,
+  recoveredSpeechWords,
   TranscriptTimingError,
   hasAudioSignal,
   NO_AUDIO,
@@ -101,9 +104,12 @@ import {
   split,
   captions,
   filters,
+  isCaptionLayer,
   applyCuts,
   applyAutomaticCuts,
+  isNonSpeechMarker,
   planCuts,
+  applyCaptionStyleCycle,
   applyOperations,
   supportedOperations,
   textTiming,
@@ -130,6 +136,9 @@ import {
   saveMedia,
   loadMedia,
   saveProject,
+  saveProjects,
+  restoreProject,
+  dismissProjectNewBadge,
   listProjects,
   deleteProject,
   deleteUnusedMedia,
@@ -144,9 +153,16 @@ import {
 } from "@/lib/editor/desktop";
 import { placeSource, type MediaDrop } from "@/lib/editor/placement";
 import { FontPreviewPicker } from "./components/FontPreviewPicker";
-import { defaultReferenceRequest } from "@/lib/editor/reference-intent";
+import {
+  defaultReferenceRequest,
+  isTextTemplateRequest,
+} from "@/lib/editor/reference-intent";
 import { makeReference, type Reference } from "@/lib/editor/reference";
-import { calibrateReferenceText } from "@/lib/editor/reference-calibration";
+import {
+  calibratedReferenceBox,
+  calibrateReferenceText,
+  prepareReferenceBoxes,
+} from "@/lib/editor/reference-calibration";
 import { protectReferenceText } from "@/lib/editor/reference-placement";
 import { ADVANCED_ADJUSTMENTS, POSITIVE_ADJUSTMENTS } from "@/lib/editor/color";
 import {
@@ -197,7 +213,7 @@ import { PreviewHandles } from "./components/PreviewHandles";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { DeleteAccountDialog } from "./components/DeleteAccountDialog";
 import { SupportDialog } from "./components/SupportDialog";
-import { removeUnusedSource } from "@/lib/editor/library";
+import { removeUnusedSource, reusableSources, reuseSource, type ReusableMediaRole } from "@/lib/editor/library";
 import { EditorSourceLibrary } from "./components/EditorSourceLibrary";
 import { EditorTimeline } from "./components/EditorTimeline";
 import { copyItem, pasteItem, type EditorCopy } from "@/lib/editor/clipboard";
@@ -226,36 +242,103 @@ const time = (n: number) =>
     .toString()
     .padStart(2, "0")}`;
 let activeSignal: AbortSignal | undefined;
-async function requestApi(path: string, body?: unknown, method?: string) {
+function errorMessage(error: unknown) {
+  if (error instanceof DOMException) {
+    if (error.name === "QuotaExceededError")
+      return "Local storage is full. Free some space and try again.";
+    if (error.name === "AbortError")
+      return "The operation was cancelled or local storage was interrupted.";
+  }
+  return error instanceof Error && error.message
+    ? error.message
+    : typeof error === "string" && error
+      ? error
+      : "EditAI could not finish this operation. Please try again.";
+}
+function batchHeaders(grant?: string, source?: string): Record<string, string> {
+  if (!grant) return {};
+  return source
+    ? { "x-editai-batch": grant, "x-editai-batch-source": source }
+    : { "x-editai-batch": grant };
+}
+async function requestApi(path: string, body?: unknown, method?: string, grant?: string, source?: string) {
+  const signal = path.startsWith("ai/") || path === "batch/start" ? activeSignal : undefined;
   const r = await fetch("/api/" + path, {
-    signal: path.startsWith("ai/") ? activeSignal : undefined,
+    signal,
     method: method || (body === undefined ? "GET" : "POST"),
-    headers:
-      body instanceof FormData ? {} : { "content-type": "application/json" },
+    headers: {
+      ...(body instanceof FormData ? {} : { "content-type": "application/json" }),
+      ...batchHeaders(grant, source),
+    },
     body:
       body === undefined
         ? undefined
         : body instanceof FormData
           ? body
           : JSON.stringify(body),
+  }).catch(() => {
+    signal?.throwIfAborted();
+    throw Object.assign(Error("EditAI could not reach the server. Check your connection and try again."), { status: 503 });
   });
-  const b: any = await r.json().catch(() => ({
-    error: "EditAI could not read a server response. Please retry.",
-  }));
-  if (!r.ok) {
-    const e: any = new Error(b.error || "Request failed.");
-    e.url = b.url;
-    e.status = r.status;
-    throw e;
+  const b: any = await r.json().catch(() => null);
+  signal?.throwIfAborted();
+  const valid = b && typeof b === "object" && !Array.isArray(b);
+  const unreadable = "EditAI could not read the server response. Please try again.";
+  const message = valid && typeof b.error === "string" ? b.error : "";
+  if (!r.ok || !valid || message) {
+    throw Object.assign(new Error(message || unreadable), {
+      status: r.status,
+      retryAt: valid && typeof b.retryAt === "number" ? b.retryAt : undefined,
+      url: valid && typeof b.url === "string" ? b.url : undefined,
+    });
   }
   return b;
 }
-function api(path: string, body?: unknown, method?: string) {
+// Only retry transfer operations that are safe before a paid job is started.
+async function retryAudioTransfer<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      return await work();
+    } catch (error) {
+      signal?.throwIfAborted();
+      const status = (error as { status?: number })?.status;
+      if (attempt >= 2 || (status !== undefined && status !== 408 && status < 500))
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+  }
+}
+function rateLimitRetryAt(error: unknown) {
+  const response = error as { status?: number; retryAt?: number } | null;
+  if (response?.status === 429 && Number.isFinite(response.retryAt) &&
+      response.retryAt! > Date.now() && response.retryAt! <= Date.now() + 3600000)
+    return response.retryAt;
+}
+function taskFailure(error: unknown, previous = 0) {
+  const status = (error as { status?: number } | null)?.status;
+  const temporary = status === 408 || status === 425 || status === 429 ||
+    (status !== undefined && status >= 500 && status <= 599);
+  const limitReset = rateLimitRetryAt(error);
+  const retryAt = limitReset ?? (temporary
+    ? Date.now() + Math.min(300000, 4000 * 2 ** Math.min(previous, 7))
+    : undefined);
+  return {
+    retryAt,
+    retryCount: retryAt ? previous + 1 : undefined,
+    failureMessage: limitReset
+      ? "EditAI will resume this edit when the request limit resets."
+      : retryAt
+      ? "EditAI will retry this edit automatically."
+      : errorMessage(error),
+  };
+}
+function api(path: string, body?: unknown, method?: string, grant?: string, source?: string) {
   const writes = (method || (body === undefined ? "GET" : "POST")) !== "GET";
   const saving = /^(projects(?:\/|$)|assets\/|settings$|consent$)/.test(path);
   return writes && saving
-    ? trackSave(() => requestApi(path, body, method))
-    : requestApi(path, body, method);
+    ? trackSave(() => requestApi(path, body, method, grant, source))
+    : requestApi(path, body, method, grant, source);
 }
 export default function App({
   signIn = false,
@@ -565,6 +648,8 @@ export default function App({
     return () => window.removeEventListener("beforeunload", warn);
   }, [exitPreference]);
   const resumedTasks = useRef(new Set<string>());
+  const cancelledEditing = useRef(new Set<string>());
+  const batchItemAbort = useRef<AbortController | null>(null);
   const unloading = useRef(false);
   useEffect(() => {
     const leaving = () => {
@@ -585,6 +670,8 @@ export default function App({
   useEffect(() => {
     if (
       busy ||
+      screen === "review" ||
+      screen === "record" ||
       operationActive.current ||
       session?.screen.id !== "ready" ||
       session?.profile.needsName ||
@@ -596,15 +683,31 @@ export default function App({
       (p) =>
         p.firstCutTask?.status === "pending" &&
         p.firstCutTask.provider === session.profile.choice &&
+        !cancelledEditing.current.has(p.firstCutTask.id) &&
         !resumedTasks.current.has(p.firstCutTask.id),
     );
-    if (!saved?.firstCutTask) return;
-    resumedTasks.current.add(saved.firstCutTask.id);
-    void sendUpload({ project: saved, media: [] });
+    if (saved?.firstCutTask) {
+      resumedTasks.current.add(saved.firstCutTask.id);
+      void sendUpload({ project: saved, media: [] }, true, true);
+      return;
+    }
+    const deferred = projects
+      .filter(({ firstCutTask }) =>
+        firstCutTask?.status === "failed" && firstCutTask.retryAt &&
+        !cancelledEditing.current.has(firstCutTask.id) &&
+        firstCutTask.provider === session.profile.choice)
+      .sort((a, b) => a.firstCutTask!.retryAt! - b.firstCutTask!.retryAt!)[0];
+    if (deferred) {
+      const timer = setTimeout(() => {
+        if (!operationActive.current) void sendUpload({ project: deferred, media: [] }, true, true);
+      }, Math.max(0, deferred.firstCutTask!.retryAt! - Date.now()) + 250);
+      return () => clearTimeout(timer);
+    }
   }, [
     projects,
     projectsOwner,
     busy,
+    screen,
     session?.screen.id,
     session?.profile.needsName,
     session?.profile.choice,
@@ -614,17 +717,66 @@ export default function App({
   remoteOwner.current =
     session?.profile.ownerId || session?.profile.handle || "";
   const remoteProjectWrite = useRef<Promise<unknown>>(Promise.resolve());
-  function persistRemoteProject(p: Project) {
+  function persistRemoteProject(p: Project, grant?: string) {
     const owner = remoteOwner.current;
     const write = remoteProjectWrite.current
       .catch(() => {})
       .then(() =>
         owner === remoteOwner.current
-          ? api("projects", { id: p.id, title: p.title, document: p.document })
+          ? api("projects", { id: p.id, title: p.title, document: p.document }, undefined, grant)
           : undefined,
       );
     remoteProjectWrite.current = write;
     return trackSave(() => write);
+  }
+  async function admitBatch(admission: NonNullable<NonNullable<Project["firstCutTask"]>["batchAdmission"]>) {
+    const owner = remoteOwner.current;
+    const response = await api("batch/start", admission);
+    const grants: unknown = response.grants;
+    if (!Array.isArray(grants) || grants.length !== admission.items.length ||
+        grants.some((grant) => typeof grant !== "string" || !grant))
+      throw Object.assign(Error("EditAI could not verify the saved batch."), { status: 502 });
+    const byJob = new Map(admission.items.map(({ job }, index) => [job, grants[index]]));
+    const tasks = (await listProjects(owner)).filter(({ firstCutTask }) =>
+      firstCutTask?.batchAdmission?.runId === admission.runId);
+    await saveProjects(tasks.map((project) => ({
+      ...project,
+      firstCutTask: {
+        ...project.firstCutTask!,
+        batchAdmission: undefined,
+        batchGrant: byJob.get(project.firstCutTask!.id),
+      },
+    })), owner);
+    return byJob;
+  }
+  async function cancelSavedEditing(project: Project, wholeBatch = false) {
+    const task = project.firstCutTask;
+    if (!task) return;
+    cancelledEditing.current.add(task.id);
+    if (wholeBatch && task.batchRunId) {
+      for (const item of projects)
+        if (item.firstCutTask?.batchRunId === task.batchRunId)
+          cancelledEditing.current.add(item.firstCutTask.id);
+    }
+    const matches = (item: Project) => wholeBatch && task.batchRunId
+      ? item.firstCutTask?.batchRunId === task.batchRunId
+      : item.id === project.id;
+    const current = firstCutTarget.current?.project;
+    if (firstCut && current && matches(current)) {
+      abort.current?.abort();
+      cancelFFmpeg();
+    }
+    const matchesPending = (await listProjects()).filter((item) => matches(item) &&
+      (item.firstCutTask?.status === "pending" || item.firstCutTask?.status === "failed"));
+    await saveProjects(matchesPending.map((item) => ({
+      ...item,
+      firstCutTask: { ...item.firstCutTask!, status: "cancelled", retryAt: undefined },
+    })));
+    setProjects(await listProjects());
+  }
+  function cancelActiveBatchItem() {
+    batchItemAbort.current?.abort();
+    cancelFFmpeg();
   }
   const persistedProject = useRef<Project | null>(null);
   const [localSaveError, setLocalSaveError] = useState(false);
@@ -684,6 +836,8 @@ export default function App({
     total = doc ? duration(doc) : 0,
     segment = doc?.segments.find((s) => s.id === selected),
     textLayer = doc?.texts.find((t) => t.id === selectedText);
+  const manualTextSelected = !!textLayer && !isCaptionLayer(textLayer);
+  const individualTextStyle = textLayer && (manualTextSelected || onlySelectedText);
   const mediaSelection: {
     track: "segments" | "audio" | "overlays";
     id: string;
@@ -801,8 +955,8 @@ export default function App({
     };
   }, [privacy, exportOpen, helpOpen, aiBusy, firstCut, chatWorking]);
   const fail = useCallback((e: any) => {
-    setError(e.message || String(e));
-    setErrorURL(e.url || "");
+    setError(typeof e?.message === "string" && !(e instanceof Error) ? e.message : errorMessage(e));
+    setErrorURL(typeof e?.url === "string" ? e.url : "");
   }, []);
   useEffect(() => {
     if (!notice) return;
@@ -982,9 +1136,9 @@ export default function App({
     const owner = session.profile.ownerId || session.profile.handle;
     setStorageScope(owner);
     const temporaryKey = "editai.temporary-tool:" + owner;
-    const abandoned = sessionStorage.getItem(temporaryKey);
-    if (abandoned) {
-      try {
+    try {
+      const abandoned = sessionStorage.getItem(temporaryKey);
+      if (abandoned) {
         const ids: unknown = JSON.parse(abandoned);
         if (Array.isArray(ids))
           void Promise.all(
@@ -997,37 +1151,49 @@ export default function App({
                 sessionStorage.removeItem(temporaryKey);
             })
             .catch(() => {});
-      } catch {
-        sessionStorage.removeItem(temporaryKey);
       }
+    } catch {
+      // Session storage is optional for cleaning up temporary tools.
     }
     setProjectsOwner("");
     setProjects([]);
-    void listProjects().then((p) => {
-      if (!cancelled) {
-        setProjects(p);
-        setProjectsOwner(owner);
-      }
-    });
+    void listProjects()
+      .then((p) => {
+        if (!cancelled) {
+          setProjects(p);
+          setProjectsOwner(owner);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) fail(error);
+      });
     void api("projects")
       .then(async (b) => {
+        let unreadable = false;
         for (const p of b.projects || []) {
           if (cancelled) return;
-          const remote = {
-            id: p.id,
-            title: p.title,
-            document: JSON.parse(p.document),
-            updatedAt: p.updated_at,
-          };
-          const local = (await listProjects()).find((x) => x.id === p.id);
-          if (!local || local.updatedAt < remote.updatedAt)
-            await saveProject(
-              { ...remote, firstCutTask: local?.firstCutTask },
-              owner,
-            );
+          if (projectRef.current?.id === p.id) continue;
+          let remote: Project;
+          try {
+            remote = {
+              id: p.id,
+              title: p.title,
+              document: fitLayers(JSON.parse(p.document)),
+              updatedAt: p.updated_at,
+            };
+          } catch {
+            unreadable = true;
+            continue;
+          }
+          await restoreProject(remote, owner);
         }
-        const restored = await listProjects();
-        if (!cancelled) setProjects(restored);
+        const restored = await listProjects(owner);
+        if (!cancelled) {
+          setProjects(restored);
+          setProjectsOwner(owner);
+          if (unreadable)
+            setError("Some backed-up projects could not be read. Your local edits are still available.");
+        }
       })
       .catch((e) => {
         if (!cancelled) fail(e);
@@ -1086,11 +1252,15 @@ export default function App({
     project: undefined,
     time: 0,
   });
+  const [previewSourceError, setPreviewSourceError] = useState<string | null>(null);
+  const [retryingPreview, setRetryingPreview] = useState(false);
   useEffect(() => {
     if (screen !== "editor" || !canvas.current || !doc) return;
     const size = canvasSize(doc, resolution);
-    canvas.current.width = size.width;
-    canvas.current.height = size.height;
+    if (canvas.current.width !== size.width) canvas.current.width = size.width;
+    if (canvas.current.height !== size.height) canvas.current.height = size.height;
+    if (pausedPreview.current.project !== project?.id)
+      canvas.current.getContext("2d")?.clearRect(0, 0, size.width, size.height);
     const p = new Player(canvas.current, doc, urls, (t) => {
       const now = performance.now();
       if (!player.current?.playing || now - lastPlayheadPaint.current > 100) {
@@ -1102,6 +1272,9 @@ export default function App({
       p.time = pausedPreview.current.time;
     p.onEnd = () => setPlaying(false);
     p.onError = (s) => setError(s);
+    p.onPreviewUnavailable = setPreviewSourceError;
+    setPreviewSourceError(null);
+    setPlaying(false);
     player.current = p;
     void p
       .init()
@@ -1119,9 +1292,10 @@ export default function App({
     if (!doc || !player.current) return;
     player.current.doc = doc;
     const size = canvasSize(doc, resolution);
-    player.current.canvas.width = size.width;
-    player.current.canvas.height = size.height;
     const current = player.current;
+    // Assigning either canvas dimension clears the picture even at the same size.
+    if (current.canvas.width !== size.width) current.canvas.width = size.width;
+    if (current.canvas.height !== size.height) current.canvas.height = size.height;
     void current
       .init()
       .then(() => {
@@ -1303,17 +1477,19 @@ export default function App({
   }
   function updateTextStyle(values: Partial<TextLayer>) {
     patch((d) => {
+      const selected = d.texts.find((t) => t.id === selectedText);
+      const applyToCaptions =
+        !onlySelectedText && (!selected || isCaptionLayer(selected));
       const style = Object.fromEntries(
         Object.entries(values).filter(
           ([key]) => !["id", "anchor", "text", "start", "end"].includes(key),
         ),
       );
       for (const t of d.texts.filter(
-        (t) => !onlySelectedText || t.id === selectedText,
+        (t) => t.id === selectedText || (applyToCaptions && isCaptionLayer(t)),
       ))
         Object.assign(t, style);
-      if (!onlySelectedText) d.captionStyle = { ...d.captionStyle, ...style };
-      const selected = d.texts.find((t) => t.id === selectedText);
+      if (applyToCaptions) d.captionStyle = { ...d.captionStyle, ...style };
       if (selected && (values.start != null || values.end != null)) {
         Object.assign(selected, {
           start: values.start ?? selected.start,
@@ -1327,6 +1503,7 @@ export default function App({
     if (!doc) return;
     const start = Math.min(playhead, total - 0.1);
     const t: TextLayer = {
+      kind: "text",
       id: crypto.randomUUID(),
       text: "",
       start,
@@ -1338,7 +1515,6 @@ export default function App({
       background: "transparent",
       ...DEFAULT_TEXT_STYLE,
       animation: "none",
-      ...doc.captionStyle,
     };
     patch((d) => d.texts.push(t));
     setSelectedText(t.id);
@@ -1364,6 +1540,33 @@ export default function App({
     } catch (e) {
       fail(e);
     }
+  }
+  async function reuseLibraryMedia(originId: string, sourceId: string, role: ReusableMediaRole) {
+    const targetId = projectRef.current?.id;
+    const owner = remoteOwner.current;
+    if (!targetId || originId === targetId) return;
+    await run("Adding media", async () => {
+      const origin = (await listProjects(owner)).find(({ id }) => id === originId);
+      const source = origin && reusableSources(origin.document, role).find(({ id }) => id === sourceId);
+      if (!source) throw Error("This media is no longer in the saved edit.");
+      const media = await loadProjectMedia(source);
+      activeSignal?.throwIfAborted();
+      const latest = projectRef.current;
+      if (!latest || latest.id !== targetId || owner !== remoteOwner.current) return;
+      if (latest.document.sources.some(({ id }) => id === source.id)) return;
+      const document = reuseSource(structuredClone(latest.document), source, role);
+      const saved = { ...latest, document, updatedAt: Date.now() };
+      await saveProject(saved, owner);
+      if (owner !== remoteOwner.current) return;
+      if (projectRef.current?.id === targetId) {
+        if (!urlsRef.current[source.id])
+          setUrls({ ...urlsRef.current, [source.id]: mediaURL(media) });
+        persistedProject.current = saved;
+        change(document, saved);
+      }
+      setProjects(await listProjects(owner));
+      await persistRemoteProject(saved);
+    });
   }
   async function removeLibraryMedia(index: number) {
     const current = projectRef.current;
@@ -1484,11 +1687,14 @@ export default function App({
   }
   function togglePlay() {
     if (!player.current) return;
+    if (previewSourceError) {
+      void retryPreview();
+      return;
+    }
     if (playing) {
       player.current.pause();
       setPlaying(false);
     } else {
-      if (player.current.time >= total - 0.02) player.current.seek(0);
       player.current.play();
       setPlaying(true);
     }
@@ -1552,14 +1758,12 @@ export default function App({
     setError("");
     setErrorURL("");
     try {
-      await desktop()?.setBackgroundWork?.(true);
+      await desktop()?.setBackgroundWork?.(true).catch(() => {});
       await fn();
-    } catch (e: any) {
-      if (e.name !== "AbortError") fail(e);
+    } catch (e) {
+      if (!activeSignal?.aborted) fail(e);
     } finally {
-      await desktop()
-        ?.setBackgroundWork?.(false)
-        .catch(() => {});
+      await desktop()?.setBackgroundWork?.(false).catch(() => {});
       activeSignal = undefined;
       operationActive.current = false;
       chatOperation.current = false;
@@ -1601,23 +1805,67 @@ export default function App({
       fail(e);
     }
   }
+  async function clearNewProjectBadge(p: Project) {
+    if (!p.isNew) return;
+    await dismissProjectNewBadge(p.id);
+    setProjects((items) =>
+      items.map((item) =>
+        item.id === p.id ? { ...item, isNew: false } : item,
+      ),
+    );
+    setProject((current) =>
+      current?.id === p.id ? { ...current, isNew: false } : current,
+    );
+  }
+  async function loadProjectMedia(source: Source) {
+    const owner = remoteOwner.current;
+    const local = await loadMedia(source.id);
+    if (local) return local;
+    const response = await fetch("/api/assets/" + source.id, { signal: activeSignal });
+    if (!response.ok)
+      throw Error(`The source “${source.name}” is missing. Restore its original file on this device.`);
+    const media = await response.blob();
+    activeSignal?.throwIfAborted();
+    if (owner !== remoteOwner.current) throw Error("Open the edit from the account that owns it.");
+    await saveMedia(source.id, media);
+    return media;
+  }
+  async function retryPreview() {
+    const current = player.current;
+    const source = current?.doc.sources.find(
+      ({ id }) => id === previewSourceError,
+    );
+    if (!source || retryingPreview) return;
+    setRetryingPreview(true);
+    try {
+      const media = await loadProjectMedia(source);
+      if (player.current !== current) return;
+      const previous = urlsRef.current[source.id];
+      setUrls({ ...urlsRef.current, [source.id]: mediaURL(media) });
+      if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
+    } catch (error) {
+      if (player.current === current) fail(error);
+    } finally {
+      setRetryingPreview(false);
+    }
+  }
   async function openProject(p: Project) {
-    p = { ...p, document: fitLayers(structuredClone(p.document)) };
+    let opened = false;
     await run("Opening your project", async () => {
+      p = { ...p, document: fitLayers(structuredClone(p.document)) };
       const next = { ...urlsRef.current };
       for (const s of p.document.sources) {
         if (next[s.id]) continue;
-        let b = await loadMedia(s.id);
-        if (!b) {
-          const r = await fetch("/api/assets/" + s.id);
-          if (!r.ok)
-            throw Error(
-              `The source “${s.name}” is missing. Restore it on this device to reopen the project.`,
-            );
-          b = await r.blob();
-          await saveMedia(s.id, b);
+        next[s.id] = mediaURL(await loadProjectMedia(s));
+      }
+      activeSignal?.throwIfAborted();
+      if (p.isNew) {
+        try {
+          await clearNewProjectBadge(p);
+          p = { ...p, isNew: false };
+        } catch (error) {
+          fail(error);
         }
-        next[s.id] = mediaURL(b);
       }
       setUrls(next);
       persistedProject.current = p;
@@ -1630,11 +1878,14 @@ export default function App({
       setFuture([]);
       setSummary(null);
       setMessages([]);
+      setReference(null);
       setPrompt("");
       promptRecall.current = null;
       setScreen("editor");
+      opened = true;
     });
     if (
+      opened &&
       p.firstCutTask?.status === "pending" &&
       p.firstCutTask.provider === session.profile.choice &&
       session.profile.consent
@@ -1654,62 +1905,83 @@ export default function App({
       const d = newDocument(),
         next = { ...urlsRef.current };
       const media: { id: string; file: File; mime: string }[] = [];
-      for (let i = 0; i < files.length; i++) {
+      const urlIds: string[] = [];
+      let saved = false;
+      try {
+        for (let i = 0; i < files.length; i++) {
+          activeSignal?.throwIfAborted();
+          const f = /^Take \d+\.webm$/.test(files[i].name)
+              ? await normalizeRecording(files[i])
+              : files[i],
+            s = await probe(f);
+          if (s.kind !== "video")
+            throw Error(
+              "Choose video files for the main timeline. Add images or audio from inside the editor.",
+            );
+          media.push({ id: s.id, file: f, mime: s.mime });
+          d.sources.push(s);
+          d.segments.push(newSegment(i, s.duration));
+        }
+        for (const { id, file, mime } of media) {
+          activeSignal?.throwIfAborted();
+          await saveMedia(id, file, mime);
+          const stored = desktop() ? await loadMedia(id) : file;
+          if (!stored) throw Error("The imported video could not be read from local storage.");
+          next[id] = mediaURL(stored);
+          urlIds.push(id);
+          setProgress(urlIds.length / files.length);
+        }
         activeSignal?.throwIfAborted();
-        const f = /^Take \d+\.webm$/.test(files[i].name)
-            ? await normalizeRecording(files[i])
-            : files[i],
-          s = await probe(f);
-        if (s.kind !== "video")
-          throw Error(
-            "Choose video files for the main timeline. Add images or audio from inside the editor.",
-          );
-        await saveMedia(s.id, f, s.mime);
-        media.push({ id: s.id, file: f, mime: s.mime });
-        d.sources.push(s);
-        d.segments.push(newSegment(i, s.duration));
-        next[s.id] = desktop()
-          ? mediaURL((await loadMedia(s.id))!)
-          : URL.createObjectURL(f);
-        setProgress((i + 1) / files.length);
-      }
-      activeSignal?.throwIfAborted();
-      const p = {
-        id: kind === "edit" && upload ? upload.project.id : crypto.randomUUID(),
-        title: files[0].name.replace(/\.[^.]+$/, "").slice(0, 140),
-        document: d,
-        updatedAt: Date.now(),
-      };
-      setUrls(next);
-      if (kind === "edit" || kind === "recording") {
-        await saveProject(p);
-        setProjects(await listProjects());
+        const p: Project = {
+          id: kind === "edit" && upload ? upload.project.id : crypto.randomUUID(),
+          title: files[0].name.replace(/\.[^.]+$/, "").trim().slice(0, 140) || "Untitled edit",
+          document: d,
+          updatedAt: Date.now(),
+          isNew:
+            kind === "edit" && upload
+              ? upload.project.isNew
+              : kind === "edit" || kind === "recording",
+        };
+        if (kind === "edit" || kind === "recording") {
+          await saveProject(p);
+          saved = true;
+          setUrls(next);
+          await listProjects().then(setProjects).catch(fail);
+          prepared = { project: p, media };
+          setUpload(prepared);
+          setActiveUploadIndex(0);
+          setNotice(uiText(""));
+          setScreen("review");
+          return;
+        }
+        sessionStorage.setItem(
+          "editai.temporary-tool:" + projectsOwner,
+          JSON.stringify(p.document.sources.map((source) => source.id)),
+        );
+        saved = true;
+        setUrls(next);
+        temporaryTool.current = p;
         prepared = { project: p, media };
-        setUpload(prepared);
-        setActiveUploadIndex(0);
-        setNotice(uiText(""));
-        setScreen("review");
-        return;
+        persistedProject.current = p;
+        setProject(p);
+        setSelectedLayer(null);
+        setSelectedText("");
+        setSelected(p.document.segments[0].id);
+        setPlayhead(0);
+        setHistory([]);
+        setFuture([]);
+        setSummary(null);
+        setMessages([]);
+        setReference(null);
+        setPrompt("");
+        promptRecall.current = null;
+        setScreen(kind === "transcript" ? "transcript" : "analysis");
+      } finally {
+        if (!saved) {
+          for (const id of urlIds) URL.revokeObjectURL(next[id]);
+          await Promise.allSettled(media.map(({ id }) => deleteUnusedMedia(id)));
+        }
       }
-      temporaryTool.current = p;
-      sessionStorage.setItem(
-        "editai.temporary-tool:" + projectsOwner,
-        JSON.stringify(p.document.sources.map((source) => source.id)),
-      );
-      prepared = { project: p, media };
-      persistedProject.current = p;
-      setProject(p);
-      setSelectedLayer(null);
-      setSelectedText("");
-      setSelected(p.document.segments[0].id);
-      setPlayhead(0);
-      setHistory([]);
-      setFuture([]);
-      setSummary(null);
-      setMessages([]);
-      setPrompt("");
-      promptRecall.current = null;
-      setScreen(kind === "transcript" ? "transcript" : "analysis");
     });
     const ready = prepared as UploadDraft | null;
     if (ready && (kind === "analysis" || kind === "transcript")) {
@@ -1737,70 +2009,92 @@ export default function App({
   async function sendUpload(
     prepared: UploadDraft | null = upload,
     retry = false,
+    background = false,
   ) {
-    if (!prepared || operationActive.current) return;
+    if (!prepared || operationActive.current ||
+        (prepared.project.firstCutTask && cancelledEditing.current.has(prepared.project.firstCutTask.id)))
+      return;
     const { project: original, media } = prepared;
-    // Stable task ID recovers completed model stages without reposting paid jobs.
-    const p: Project = {
-      ...original,
-      document: structuredClone(original.document),
-    };
-    if (p.firstCutTask && !session?.profile.consent) {
-      setNotice(
-        uiText("Enable AI processing in Settings to resume automatic editing."),
-      );
-      return;
-    }
-    if (p.firstCutTask && p.firstCutTask.provider !== session.profile.choice) {
-      setError(
-        "Select the original AI provider in Settings before resuming this edit.",
-      );
-      return;
-    }
-    p.firstCutTask =
-      p.firstCutTask && ["pending", "failed"].includes(p.firstCutTask.status)
-        ? { ...p.firstCutTask, status: "pending" }
-        : {
-            id: crypto.randomUUID(),
-            status: "pending",
-            progress: 0,
-            provider: session.profile.choice,
-            startedAt: Date.now(),
-            autoCut: prepared.options?.autoCut ?? true,
-            addCaptions: prepared.options?.addCaptions ?? false,
-          };
-    firstCutTarget.current = { ...prepared, project: p };
-    setUpload(firstCutTarget.current);
-    setFirstCutStage(
-      p.firstCutTask.autoCut !== false || p.firstCutTask.addCaptions
-        ? "transcribe"
-        : "save",
-    );
-    cutTask.current = p.firstCutTask;
-    stayedOnUpload.current = screen === "review" || screen === "record";
-    await saveProject(p);
     await run("EditAI is preparing your footage", async () => {
+      if (!session?.profile.choice)
+        throw Error("Sign in before sending your footage.");
+      // Stable task ID recovers completed model stages without reposting paid jobs.
+      const p: Project = {
+        ...original,
+        document: structuredClone(original.document),
+      };
+      if (p.firstCutTask && !session?.profile.consent) {
+        setNotice(
+          uiText("Enable AI processing in Settings to resume automatic editing."),
+        );
+        return;
+      }
+      if (p.firstCutTask && p.firstCutTask.provider !== session.profile.choice) {
+        setError(
+          "Select the original AI provider in Settings before resuming this edit.",
+        );
+        return;
+      }
+      fitLayers(p.document);
+      const options = p.firstCutTask ?? prepared.options;
+      if ((options?.autoCut !== false || options?.addCaptions) && !session.profile.consent)
+        throw Error("Enable AI processing in Settings, or turn off automatic editing before sending.");
+      p.firstCutTask =
+        p.firstCutTask && ["pending", "failed"].includes(p.firstCutTask.status)
+          ? { ...p.firstCutTask, status: "pending", failureMessage: undefined, retryAt: undefined }
+          : {
+              id: crypto.randomUUID(),
+              status: "pending",
+              progress: 0,
+              provider: session.profile.choice,
+              startedAt: Date.now(),
+              autoCut: prepared.options?.autoCut ?? true,
+              addCaptions: prepared.options?.addCaptions ?? false,
+            };
+      await saveProject(p);
+      firstCutTarget.current = { ...prepared, project: p };
+      setUpload(firstCutTarget.current);
+      setFirstCutStage(
+        p.firstCutTask.autoCut !== false || p.firstCutTask.addCaptions
+          ? "transcribe"
+          : "save",
+      );
+      cutTask.current = p.firstCutTask;
+      stayedOnUpload.current = !background && (screen === "review" || screen === "record");
       setFirstCut(true);
       try {
-        persistedProject.current = p;
-        setProject(p);
-        setProjects(await listProjects());
-        setSelectedLayer(null);
-        setSelectedText("");
-        setSelected(p.document.segments[0].id);
-        setPlayhead(0);
-        setHistory([]);
-        setFuture([]);
-        setSummary(null);
-        setMessages([]);
-        setPrompt("");
-        promptRecall.current = null;
+        await listProjects().then(setProjects).catch(fail);
+        if (!background) {
+          persistedProject.current = p;
+          projectRef.current = p;
+          setProject(p);
+          setSelectedLayer(null);
+          setSelectedText("");
+          setSelected(p.document.segments[0].id);
+          setPlayhead(0);
+          setHistory([]);
+          setFuture([]);
+          setSummary(null);
+          setMessages([]);
+          setReference(null);
+          setPrompt("");
+          promptRecall.current = null;
+        }
         if (
           session?.profile.consent &&
           (p.firstCutTask!.autoCut !== false || p.firstCutTask!.addCaptions)
         ) {
           try {
-            const transcribed = await ensureWords(p.document, p);
+            if (p.firstCutTask!.batchAdmission) {
+              const grants = await admitBatch(p.firstCutTask!.batchAdmission);
+              p.firstCutTask = {
+                ...p.firstCutTask!,
+                batchAdmission: undefined,
+                batchGrant: grants.get(p.firstCutTask!.id),
+              };
+              cutTask.current = p.firstCutTask;
+            }
+            const transcribed = await ensureWords(p.document, p, true, background);
             setBusy(
               p.firstCutTask!.autoCut !== false
                 ? "EditAI is creating your first cut"
@@ -1820,41 +2114,38 @@ export default function App({
             await saveProject(p);
             activeSignal?.throwIfAborted();
             let edited = transcribed;
-            if (p.firstCutTask!.autoCut !== false) {
+            const hasSpeech = transcribed.words.some((word) => !isNonSpeechMarker(word.text));
+            if (hasSpeech && p.firstCutTask!.autoCut !== false) {
               requireAudioAnalysis(transcribed, QUIET_CUT_VERSION);
               setFirstCutStage("cut");
-              const taskStatus = await api("ai/edit-job/" + p.firstCutTask.id);
-              let plan =
-                taskStatus.state === "complete" ? taskStatus.result : null;
-              if (taskStatus.state === "running") {
-                for (let attempt = 0; attempt < 240 && !plan; attempt++) {
-                  await new Promise((resolve) => setTimeout(resolve, 2000));
-                  activeSignal?.throwIfAborted();
-                  const status = await api("ai/edit-job/" + p.firstCutTask.id);
-                  if (status.state === "complete") plan = status.result;
-                  else if (status.state !== "running") break;
-                }
-                if (!plan)
-                  throw Error(
-                    "Your saved edit is not finished. Reopen it to resume; completed stages are retained.",
-                  );
+              const statusPath = "ai/edit-job/" + p.firstCutTask.id;
+              const grant = p.firstCutTask.batchGrant;
+              let status = await api(statusPath, undefined, undefined, grant);
+              for (let attempt = 0; status.state === "running" && attempt < 240; attempt++) {
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+                activeSignal?.throwIfAborted();
+                status = await api(statusPath, undefined, undefined, grant);
               }
-              if (
-                !plan &&
-                ["failed", "interrupted"].includes(taskStatus.state) &&
-                !retry
-              )
-                throw Error(
-                  "This stage was interrupted. Your transcript is saved. Select Resume editing to retry the unfinished stage.",
-                );
-              if (!plan)
-                plan = await api("ai/edit", {
-                  words: transcribed.words,
-                  jobId: p.firstCutTask.id,
-                  retry:
-                    taskStatus.state === "failed" ||
-                    taskStatus.state === "interrupted",
-                });
+              let plan;
+              switch (status.state) {
+                case "complete":
+                  plan = status.result;
+                  break;
+                case "running":
+                  throw Object.assign(Error("Your saved edit is still running."), { status: 425 });
+                case "failed":
+                case "interrupted":
+                  if (!retry)
+                    throw Error("This stage was interrupted. Your transcript is saved. Select Resume editing to retry the unfinished stage.");
+                  // An explicit retry is only allowed for a terminal failed job.
+                  plan = await api("ai/edit", { words: transcribed.words, jobId: p.firstCutTask.id, retry: true }, undefined, grant);
+                  break;
+                case "missing":
+                  plan = await api("ai/edit", { words: transcribed.words, jobId: p.firstCutTask.id }, undefined, grant);
+                  break;
+                default:
+                  throw Error("EditAI could not verify the status of your saved edit. Try reopening it.");
+              }
               updateCutProgress(1, "save", p.document.sources.length);
               activeSignal?.throwIfAborted();
               edited = applyAutomaticCuts(transcribed, [
@@ -1862,7 +2153,7 @@ export default function App({
                 ...(transcribed.quietCuts || []),
               ]);
             }
-            if (p.firstCutTask!.addCaptions) {
+            if (hasSpeech && p.firstCutTask!.addCaptions) {
               setFirstCutStage("captions");
               // Let the actual caption stage paint before its local work runs.
               // A timeout keeps background tabs from waiting on animation frames.
@@ -1882,21 +2173,26 @@ export default function App({
               edited = captions(edited, edited.captionFormat);
             }
             setFirstCutStage("save");
-            p.document = edited;
-            p.firstCutTask = {
-              ...p.firstCutTask!,
-              status: "complete",
-              progress: 1,
+            const finished: Project = {
+              ...p,
+              document: fitLayers(edited),
+              firstCutTask: { ...p.firstCutTask, status: "complete", progress: 1 },
             };
-            cutTask.current = p.firstCutTask;
-            setHistory([transcribed]);
-            setProject({ ...p });
-            setSelected(edited.segments[0].id);
-            await saveProject(p);
+            await saveProject(finished);
+            Object.assign(p, finished);
+            cutTask.current = finished.firstCutTask;
+            if (!background || stayedOnUpload.current) {
+              persistedProject.current = finished;
+              if (edited !== transcribed) setHistory([transcribed]);
+              setProject(finished);
+              setSelected(edited.segments[0].id);
+            }
             setFirstCutStage("complete");
             updateCutProgress(1, "complete", p.document.sources.length);
             setNotice(
-              p.firstCutTask!.autoCut !== false
+              !hasSpeech
+                ? "No speech detected. Your original footage is saved."
+                : p.firstCutTask!.autoCut !== false
                 ? p.firstCutTask!.addCaptions
                   ? "Your cut and captions are ready."
                   : "Your first cut is ready."
@@ -1907,7 +2203,7 @@ export default function App({
             // Retain pending recovery; a transport teardown is not user cancellation.
             if (unloading.current && !activeSignal?.aborted) return;
             // Original media and any persisted transcription job remain recoverable.
-            if (e.name === "AbortError" || activeSignal?.aborted) {
+            if (activeSignal?.aborted) {
               const saved = (await listProjects()).find(
                 (item) => item.id === p.id,
               );
@@ -1921,42 +2217,61 @@ export default function App({
               await saveProject(cancelled);
               if (firstCutTarget.current)
                 firstCutTarget.current.project = cancelled;
-              setProject(cancelled);
+              if (!background || stayedOnUpload.current) setProject(cancelled);
               setNotice(
                 uiText(
                   "Automatic editing cancelled. Your original footage is saved in Edits.",
                 ),
               );
-              setScreen("home");
+              if (!background || stayedOnUpload.current) setScreen("home");
               return;
             } else {
-              const saved = (await listProjects()).find(
-                (item) => item.id === p.id,
-              );
-              const failed = {
-                ...(saved || p),
-                firstCutTask: { ...p.firstCutTask!, status: "failed" as const },
-              };
-              await saveProject(failed);
-              if (firstCutTarget.current)
-                firstCutTarget.current.project = failed;
-              setProject(failed);
-              fail(e);
+              const failure = taskFailure(e, p.firstCutTask?.retryCount);
+              if (!failure.retryAt) fail(e);
+              else if (stayedOnUpload.current) {
+                stayedOnUpload.current = false;
+                setScreen("home");
+              }
+              try {
+                const saved = (await listProjects()).find((item) => item.id === p.id);
+                const failed: Project = {
+                  ...(saved || p),
+                  firstCutTask: {
+                    ...p.firstCutTask!,
+                    status: "failed",
+                    ...failure,
+                  },
+                };
+                await saveProject(failed);
+                if (firstCutTarget.current) firstCutTarget.current.project = failed;
+                if (!background || stayedOnUpload.current) {
+                  persistedProject.current = failed;
+                  setProject(failed);
+                }
+              } catch (storageError) {
+                fail(storageError);
+              }
               setNotice(
                 uiText(
-                  "Automatic editing could not finish. Your original footage is ready to edit; ask EditAI for changes.",
+                  failure.retryAt
+                    ? failure.failureMessage
+                    : "Automatic editing could not finish. Your original footage is ready to edit; ask EditAI for changes.",
                 ),
               );
             }
           }
         } else {
-          p.firstCutTask = {
-            ...p.firstCutTask!,
-            status: "complete",
-            progress: 1,
+          const finished: Project = {
+            ...p,
+            firstCutTask: { ...p.firstCutTask, status: "complete", progress: 1 },
           };
-          cutTask.current = p.firstCutTask;
-          await saveProject(p);
+          await saveProject(finished);
+          Object.assign(p, finished);
+          cutTask.current = finished.firstCutTask;
+          if (!background || stayedOnUpload.current) {
+            persistedProject.current = finished;
+            setProject(finished);
+          }
           setFirstCutStage("complete");
           setNotice(uiText("Your footage is ready."));
         }
@@ -1964,17 +2279,17 @@ export default function App({
         if (stayedOnUpload.current) setScreen("editor");
         try {
           const saved = (await listProjects()).find((item) => item.id === p.id);
-          await syncProject(saved || p, media);
+          await syncProject(saved || p, media, p.firstCutTask?.batchGrant);
         } catch (e: any) {
           if (e.name !== "AbortError")
             setError(uiText("Saved") + ". " + e.message);
         }
       } finally {
-        if (activeSignal?.aborted) setScreen("home");
-        setProjects(await listProjects());
+        if (activeSignal?.aborted && (!background || stayedOnUpload.current)) setScreen("home");
         setUpload(null);
         setFirstCut(false);
         cutTask.current = undefined;
+        await listProjects().then(setProjects).catch(fail);
       }
     });
   }
@@ -2007,14 +2322,15 @@ export default function App({
   async function writeProjectSources(
     p: Project,
     media: { id: string; file: File; mime: string }[],
+    grant?: string,
   ) {
-    await api("projects", { id: p.id, title: p.title, document: p.document });
+    await persistRemoteProject(p, grant);
     if (desktop()) return;
     const failures: string[] = [];
     for (const { id, file, mime } of media) {
       activeSignal?.throwIfAborted();
       try {
-        await backup(id, file, mime);
+        await backup(id, file, mime, grant);
       } catch (e: any) {
         if (e.name === "AbortError") throw e;
         failures.push(`${file.name} · ${e.message}`);
@@ -2028,7 +2344,7 @@ export default function App({
   function syncProject(...args: Parameters<typeof writeProjectSources>) {
     return trackSave(() => writeProjectSources(...args));
   }
-  async function backup(id: string, media: MediaResource, mime = media.type) {
+  async function backup(id: string, media: MediaResource, mime = media.type, grant?: string) {
     if (media.size > 100 * 1024 * 1024)
       throw Error("The per-file cloud limit is 100 MB.");
     const f = await mediaBlob(media);
@@ -2037,12 +2353,26 @@ export default function App({
       headers: {
         "content-type": mime || "video/mp4",
         "x-file-name": encodeURIComponent(f instanceof File ? f.name : "Media"),
+        ...batchHeaders(grant),
       },
       body: f,
       signal: activeSignal,
     });
-    if (!r.ok)
-      throw Error(((await r.json()) as any).error || "Cloud backup failed.");
+    if (!r.ok) {
+      const body = await r.json().catch(() => null) as { error?: unknown } | null;
+      throw Error(
+        typeof body?.error === "string" ? body.error :
+          "The private cloud could not save this source. The original is still on this device.",
+      );
+    }
+  }
+  function pickAdditionalMedia(kind: "clip" | "overlay" | "audio", replacement: string | null = null) {
+    mediaKind.current = kind;
+    replacingAudio.current = replacement;
+    const picker = extraInput.current;
+    if (!picker) return;
+    picker.accept = kind === "audio" ? "audio/*,video/*" : "video/*,image/*";
+    picker.click();
   }
   async function addMedia(files: File[], drop?: MediaDrop) {
     if (!doc) return;
@@ -2059,6 +2389,14 @@ export default function App({
       for (const f of files) {
         activeSignal?.throwIfAborted();
         const source = await probe(f);
+        const track = drop?.track ?? (kind === "audio" ? "audio" : kind === "overlay" ? "overlays" : "segments");
+        if (track === "overlays") {
+          if (source.kind === "audio") throw Error("Choose a video or image for an overlay.");
+          source.libraryRole = "overlay";
+        } else if (track === "audio") {
+          if (source.kind === "image") throw Error("Choose playable audio or a video for an audio track.");
+          source.libraryRole = "audio";
+        }
         await saveMedia(source.id, f, source.mime);
         activeSignal?.throwIfAborted();
         imported.push({
@@ -2246,15 +2584,21 @@ export default function App({
   async function ensureWords(
     d: Document,
     contextProject: Project | null = projectRef.current,
+    allowNoSpeech = false,
+    background = false,
   ) {
-    if (
-      d.sources.some((source) => source.kind === "video" && !source.transcribed)
-    )
-      warmSpeechDetector();
+    const grant = allowNoSpeech ? contextProject?.firstCutTask?.batchGrant : undefined;
+    const pendingVideos = d.sources.filter((source) => source.kind === "video" && !source.transcribed);
+    if (pendingVideos.some((source) => source.duration > 900))
+      throw Error("AI features support videos up to 15 minutes per source. Trim or split the original first.");
+    if (pendingVideos.length) warmSpeechDetector();
     if (
       d.sources.filter((s) => s.kind === "video").every((s) => s.transcribed)
     ) {
-      if (!d.words.length) throw Error(NO_AUDIO);
+      if (!d.words.length) {
+        if (allowNoSpeech) return d;
+        throw Error(NO_AUDIO);
+      }
       if (d.quietCutVersion === QUIET_CUT_VERSION) return d;
       const refreshed = structuredClone(d);
       refreshed.quietCuts = [];
@@ -2292,6 +2636,22 @@ export default function App({
     }
     const out = structuredClone(d),
       words: Word[] = [...d.words];
+    const saveTranscriptCheckpoint = async () => {
+      if (!contextProject) return;
+      const checkpoint = {
+        ...contextProject,
+        document: structuredClone(out),
+        updatedAt: Date.now(),
+      };
+      await saveProject(checkpoint);
+      if (!background && projectRef.current?.id === checkpoint.id) {
+        persistedProject.current = checkpoint;
+        projectRef.current = checkpoint;
+        setProject(checkpoint);
+        if (cutTask.current?.id !== checkpoint.firstCutTask?.id || !cutTask.current)
+          void persistRemoteProject(checkpoint, grant).catch(() => {});
+      }
+    };
     const wordIds = new Set(words.map((word) => word.id));
     let wordOrdinal = words.length;
     let speechComplete = true;
@@ -2303,6 +2663,8 @@ export default function App({
     for (let i = 0; i < d.sources.length; i++) {
       const s = d.sources[i];
       if (s.kind !== "video") continue;
+      const speechApi = (path: string, body?: unknown) =>
+        api(path, body, undefined, grant, s.id);
       if (s.transcribed) {
         if (refreshCachedAudio && words.some((word) => word.clip === i)) {
           setBusy("Checking speech pauses");
@@ -2328,31 +2690,28 @@ export default function App({
         continue;
       }
       setActiveUploadIndex(i);
-      if (s.duration > 900)
-        throw Error(
-          "AI features support videos up to 15 minutes per source. Trim or split the original first.",
-        );
       const blob = await loadMedia(s.id);
       if (!blob) throw Error("Source media is missing.");
-      const accept = (
-        reply: { words?: unknown; segments?: unknown; text?: unknown },
+      const addWords = (recognized: ReturnType<typeof normalizeTranscript>) => {
+        for (const word of recognized) {
+          let id = `${i}:${wordOrdinal++}`;
+          while (wordIds.has(id)) id = `${i}:${wordOrdinal++}`;
+          wordIds.add(id);
+          words.push({ ...word, clip: i, id });
+        }
+      };
+      const recognize = (
+        reply: Parameters<typeof normalizeTranscript>[0],
         offset = 0,
         length = s.duration,
       ) => {
         const recognized = normalizeTranscript(reply, length);
-        const added = recognized.map((w) => {
-          let wordId = `${i}:${wordOrdinal++}`;
-          while (wordIds.has(wordId)) wordId = `${i}:${wordOrdinal++}`;
-          wordIds.add(wordId);
-          return {
-            id: wordId,
-            clip: i,
-            start: w.start + offset,
-            end: w.end + offset,
-            text: w.text,
-          };
-        });
-        words.push(...added);
+        requireEditorialWordTiming(recognized);
+        return recognized.map((word) => ({
+          ...word,
+          start: word.start + offset,
+          end: word.end + offset,
+        }));
       };
       const audioSection = async (start: number, length: number) => {
         const audio = await extractAudio(blob, start, length);
@@ -2362,27 +2721,29 @@ export default function App({
       const persistTranscript = async () => {
         out.words = [...words];
         if (!contextProject) return;
-        setProject((p) =>
-          p?.id === contextProject.id
-            ? { ...p, document: structuredClone(out) }
-            : p,
-        );
-        await saveProject({
-          ...contextProject,
-          document: structuredClone(out),
-          updatedAt: Date.now(),
-        });
+        await saveTranscriptCheckpoint();
       };
+      const automaticCut = allowNoSpeech &&
+        contextProject?.firstCutTask?.status === "pending" &&
+        contextProject.firstCutTask.autoCut !== false;
       const transcribeSections = async (alignmentJob?: string) => {
         const cursor = alignmentJob
           ? (out.sources[i].speechAlignment?.until ?? 0)
           : 0;
-        for (let start = cursor; start < s.duration; start += 100) {
+        // A 60-second mono WAV leaves headroom for the multipart body limit.
+        // Only retry a size rejection, before the provider accepts any audio.
+        let preferredSectionSeconds = alignmentJob && automaticCut ? 30 : 60;
+        let sectionSeconds = preferredSectionSeconds;
+        let subdivideUntil = 0;
+        for (let start = cursor; start < s.duration;) {
           activeSignal?.throwIfAborted();
           setBusy(
             `${alignmentJob ? "Recovering speech timing" : "Transcribing"} · ${s.name} · ${time(start)} / ${time(s.duration)}`,
           );
-          const length = Math.min(100, s.duration - start);
+          const length = Math.min(
+            sectionSeconds,
+            (subdivideUntil || s.duration) - start,
+          );
           let audio: Blob | undefined;
           try {
             audio = await audioSection(start, length);
@@ -2399,9 +2760,26 @@ export default function App({
               form.set("offset", String(start));
               form.set("length", String(length));
             }
-            const res = await api("ai/transcribe", form);
-            activeSignal?.throwIfAborted();
-            accept(res, start, length);
+            try {
+              const res = await speechApi("ai/transcribe", form);
+              activeSignal?.throwIfAborted();
+              addWords(recognize(res, start, length));
+            } catch (error) {
+              if (error instanceof TranscriptTimingError && length > 5) {
+                subdivideUntil ||= start + length;
+                sectionSeconds = length > 15 ? 15 : 5;
+                continue;
+              }
+              if (
+                (error as { status?: number }).status === 413 &&
+                sectionSeconds === 60 &&
+                length > 30
+              ) {
+                preferredSectionSeconds = sectionSeconds = 30;
+                continue;
+              }
+              throw error;
+            }
             out.quietCuts ??= [];
             out.quietCuts.push(
               ...(await quietPauses(
@@ -2433,10 +2811,32 @@ export default function App({
             "transcribe",
             d.sources.length,
           );
+          start += length;
+          if (subdivideUntil && start >= subdivideUntil) {
+            subdivideUntil = 0;
+            sectionSeconds = preferredSectionSeconds;
+          }
         }
       };
       try {
         let evidenceAudio: Blob | undefined;
+        const rebuildAcousticEvidence = refreshCachedAudio &&
+          (out.sources[i].speechAlignment?.until ?? 0) > 0;
+        const sourceWords = () => words
+          .filter((word) => word.clip === i)
+          .sort((a, b) => a.start - b.start);
+        const rebuildSourceAudio = async () => {
+          evidenceAudio ??= await audioSection(0, s.duration);
+          out.quietCuts = (out.quietCuts ?? []).filter((cut) => cut.clip !== i);
+          out.speechRegions = (out.speechRegions ?? []).filter((region) => region.clip !== i);
+          out.quietCuts.push(...await quietPauses(
+            evidenceAudio, sourceWords(), i, 0, (ready, bounds, regions) => {
+              speechComplete &&= ready;
+              recordSpeechRegions(out, i, regions);
+              if (bounds) out.wordAudioBounds = { ...out.wordAudioBounds, ...bounds };
+            },
+          ));
+        };
         if (
           session.profile.choice === "publik" &&
           out.sources[i].speechAlignment
@@ -2444,68 +2844,80 @@ export default function App({
           await transcribeSections(out.sources[i].speechAlignment!.job);
         } else if (session.profile.choice === "publik") {
           let jobId = out.sources[i].speechJob;
-          const recovery = await api("ai/speech-source/" + s.id);
+          const recovery = await speechApi("ai/speech-source/" + s.id);
           if (recovery.pending)
-            throw Error(
-              "Your existing transcription is being created. Retry shortly to resume it.",
-            );
+            throw Object.assign(Error("Your existing transcription is being created."), { status: 425 });
           if (recovery.failed) {
-            await api("ai/speech-reset", { sourceId: s.id });
+            await speechApi("ai/speech-reset", { sourceId: s.id });
             jobId = undefined;
             delete out.sources[i].speechJob;
-          } else jobId = jobId || recovery.id;
+          } else if (recovery.id !== undefined) {
+            jobId = recovery.id || undefined;
+            if (!jobId) delete out.sources[i].speechJob;
+          }
+          if (jobId && !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(jobId))
+            throw Error("EditAI could not read the saved transcription ID.");
           if (!jobId) {
             setBusy(`Preparing audio · ${s.name}`);
             const audio = await audioSection(0, s.duration);
             evidenceAudio = audio;
             activeSignal?.throwIfAborted();
-            const upload = await api("ai/audio-upload", { bytes: audio.size });
-            const put = await fetch("/api/ai/audio-put", {
-              method: "PUT",
-              headers: {
-                "content-type": "audio/wav",
-                "x-upload-ticket": upload.uploadTicket,
-              },
-              body: audio,
-              signal: activeSignal,
-            });
-            if (!put.ok)
-              throw Error(
-                ((await put.json().catch(() => ({}))) as { error?: string })
-                  .error ||
-                  "Audio upload failed. Your original video was kept.",
-              );
+            const upload = await retryAudioTransfer(
+              () => speechApi("ai/audio-upload", { bytes: audio.size }), activeSignal,
+            );
+            if (typeof upload.id !== "string" || typeof upload.uploadTicket !== "string")
+              throw Error("EditAI could not read the audio upload ticket. Please try again.");
+            await retryAudioTransfer(async () => {
+              const put = await fetch("/api/ai/audio-put", {
+                method: "PUT",
+                headers: {
+                  "content-type": "audio/wav",
+                  "x-upload-ticket": upload.uploadTicket,
+                  ...batchHeaders(grant, s.id),
+                },
+                body: audio,
+                signal: activeSignal,
+              }).catch(() => {
+                activeSignal?.throwIfAborted();
+                throw Object.assign(Error("EditAI could not upload the audio."), { status: 503 });
+              });
+              if (!put.ok) {
+                const response = await put.json().catch(() => null) as {
+                  error?: string;
+                  retryAt?: number;
+                } | null;
+                throw Object.assign(
+                  Error(response?.error || "Audio upload failed. Your original video was kept."),
+                  { status: put.status, retryAt: response?.retryAt },
+                );
+              }
+            }, activeSignal);
             activeSignal?.throwIfAborted();
-            const started = await api("ai/transcription-job", {
+            const started = await speechApi("ai/transcription-job", {
               uploadId: upload.id,
               sourceId: s.id,
               language,
             });
+            if (typeof started.id !== "string" || !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(started.id))
+              throw Error("EditAI could not read the transcription ID. Retry to recover the existing job.");
             jobId = started.id;
+          }
+          if (out.sources[i].speechJob !== jobId) {
+            // Persist before polling so reopening reuses the accepted paid job.
             out.sources[i].speechJob = jobId;
-            // Persist before polling: recovery reads this job instead of starting another paid one.
-            out.words = [...words];
-            if (contextProject) {
-              setProject((p) =>
-                p?.id === contextProject.id
-                  ? { ...p, document: structuredClone(out) }
-                  : p,
-              );
-              await saveProject({
-                ...contextProject,
-                document: structuredClone(out),
-                updatedAt: Date.now(),
-              });
-            }
+            await persistTranscript();
           }
           for (let attempt = 0; attempt < 460; attempt++) {
             activeSignal?.throwIfAborted();
             setBusy(`Transcribing with publik · ${s.name}`);
-            const job = await api("ai/transcription-job/" + jobId);
+            const job = await speechApi("ai/transcription-job/" + jobId).catch((error) => {
+              if (error?.status === 410) error.status = 503;
+              throw error;
+            });
             if (job.status === "completed") {
               evidenceAudio ??= await audioSection(0, s.duration);
               try {
-                accept(job);
+                addWords(recognize(job));
                 out.quietCuts ??= [];
                 out.quietCuts.push(
                   ...(await quietPauses(
@@ -2532,10 +2944,12 @@ export default function App({
               }
               break;
             }
+            if (job.status === "failed")
+              throw Error("Transcription failed. Your original video is saved.");
+            if (typeof job.status !== "string" || !job.status)
+              throw Error("EditAI could not read the transcription status. Try reopening the edit.");
             if (attempt === 459)
-              throw Error(
-                "Transcription is still running. Retry to resume this job; you will not be charged for a second job.",
-              );
+              throw Object.assign(Error("Transcription is still running."), { status: 425 });
             setProgress(
               (i + (Number(job.progress) || 0) / 100) / d.sources.length,
             );
@@ -2565,6 +2979,58 @@ export default function App({
         } else {
           await transcribeSections();
         }
+        if (rebuildAcousticEvidence && sourceWords().length) await rebuildSourceAudio();
+        if (automaticCut && speechComplete) {
+          const windows = speechRecoveryWindows(
+            s.duration,
+            sourceWords(),
+            (out.speechRegions ?? []).filter((region) => region.clip === i),
+          );
+          let changed = false;
+          for (const window of windows) {
+            activeSignal?.throwIfAborted();
+            const length = window.end - window.start;
+            setBusy(`Checking missed speech · ${s.name}`);
+            try {
+              const audio = await audioSection(window.start, length);
+              const form = new FormData();
+              form.set("file", audio, "audio.wav");
+              if (language !== "auto") form.set("language", language);
+              const alignmentJob = out.sources[i].speechJob;
+              if (alignmentJob || grant) {
+                if (alignmentJob) form.set("alignmentJob", alignmentJob);
+                form.set("sourceId", s.id);
+                form.set("gapRecovery", "1");
+                form.set("offset", String(window.start));
+                form.set("length", String(length));
+              }
+              const reply = await speechApi("ai/transcribe", form);
+              activeSignal?.throwIfAborted();
+              const recovered = recognize(reply, window.start, length);
+              const stretched = window.stretched;
+              if (stretched) {
+                const retimed = recovered.find((word) =>
+                  word.text.toLowerCase() === stretched.text.toLowerCase() &&
+                  word.start >= window.gap.start - 0.08 &&
+                  word.start <= stretched.end + 0.35);
+                if (!retimed) continue;
+                const old = words.indexOf(stretched as Word);
+                if (old < 0) continue;
+                words[old] = { ...words[old], start: retimed.start, end: retimed.end };
+                changed = true;
+              }
+              const added = recoveredSpeechWords(recovered, sourceWords(), window.gap);
+              if (added.length) {
+                addWords(added);
+                changed = true;
+              }
+            } catch (error) {
+              if (!(error instanceof TranscriptTimingError) && errorMessage(error) !== NO_AUDIO)
+                throw error;
+            }
+          }
+          if (changed) await rebuildSourceAudio();
+        }
         out.sources[i].transcribed = true;
         updateCutProgress(
           (i + 1) / d.sources.length,
@@ -2572,7 +3038,7 @@ export default function App({
           d.sources.length,
         );
       } catch (e) {
-        if ((e as Error).message.includes(NO_AUDIO)) {
+        if (errorMessage(e) === NO_AUDIO) {
           out.sources[i].transcribed = true;
           continue;
         }
@@ -2582,19 +3048,8 @@ export default function App({
     words.sort((a, b) => a.clip - b.clip || a.start - b.start);
     out.words = words;
     out.quietCutVersion = speechComplete ? QUIET_CUT_VERSION : 0;
-    if (contextProject) {
-      setProject((p) =>
-        p?.id === contextProject.id
-          ? { ...p, document: structuredClone(out) }
-          : p,
-      );
-      await saveProject({
-        ...contextProject,
-        document: structuredClone(out),
-        updatedAt: Date.now(),
-      });
-    }
-    if (!words.length) throw Error(NO_AUDIO);
+    await saveTranscriptCheckpoint();
+    if (!words.length && !allowNoSpeech) throw Error(NO_AUDIO);
     return out;
   }
   async function transcribe() {
@@ -2635,143 +3090,207 @@ export default function App({
   async function sendChat() {
     if (!doc || (!prompt.trim() && !reference) || operationActive.current)
       return;
-    if (cropping) closeCrop();
-    promptRecall.current = null;
-    const message = prompt.trim() || "Match this reference’s style";
-    const requestPrompt = prompt.trim() || defaultReferenceRequest;
-    const replyLanguage = validLanguage(language)
-      ? language
-      : mostUsedLanguage(
-          [...JSON.parse(languageEvidence), prompt.trim()],
-          chatLanguageUsage.owner === languageOwner
-            ? chatLanguageUsage.scores
-            : {},
-        );
-    if (prompt.trim()) rememberLanguageUse(prompt.trim());
-    setPrompt("");
-    setMessages((m) => [...m, { role: "user", text: message }]);
+    const initiatingProject = projectRef.current;
+    if (!initiatingProject) return;
+    const draft = prompt;
+    const message = draft.trim() || "Match this reference’s style";
+    const requestPrompt = draft.trim() || defaultReferenceRequest;
+    if (requestPrompt.length > 2000) {
+      fail(Error("Enter a message up to 2,000 characters."));
+      return;
+    }
+    const outgoing = { role: "user" as const, text: message };
     await run(
       "EditAI is working",
       async () => {
-        // Reference pacing needs source words before planning cuts; reuse cached
-        // jobs/transcripts. Silent target footage can still receive a visual match.
-        let context = doc;
-        if (
-          reference &&
-          doc.sources.some((s) => s.kind !== "image" && !s.transcribed)
-        ) {
-          try {
-            context = await ensureWords(doc);
-          } catch (e) {
-            if ((e as Error).message !== NO_AUDIO) throw e;
+        if (cropping) closeCrop();
+        promptRecall.current = null;
+        setPrompt("");
+        setMessages((m) => [...m, outgoing]);
+        try {
+          const replyLanguage = validLanguage(language)
+            ? language
+            : mostUsedLanguage(
+                [...JSON.parse(languageEvidence), draft.trim()],
+                chatLanguageUsage.owner === languageOwner ? chatLanguageUsage.scores : {},
+              );
+          if (draft.trim()) rememberLanguageUse(draft.trim());
+          // Reference pacing needs source words before planning cuts; reuse cached
+          // jobs/transcripts. Silent target footage can still receive a visual match.
+          let context = doc;
+          const referenceTextTemplate =
+            !!reference && isTextTemplateRequest(requestPrompt);
+          if (
+            reference &&
+            !referenceTextTemplate &&
+            doc.sources.some((s) => s.kind !== "image" && !s.transcribed)
+          ) {
+            try {
+              context = await ensureWords(doc);
+            } catch (e) {
+              if ((e as Error).message !== NO_AUDIO) throw e;
+            }
           }
-        }
-        setBusy(
-          reference
-            ? "Matching reference text and pacing"
-            : "EditAI is working",
-        );
-        const payload = {
-          mode: "chat",
-          captionPhrasesV1: true,
-          referenceLayoutV1: true,
-          prompt: requestPrompt,
-          responseLanguage: replyLanguage,
-          messages: messages.slice(-10),
-          document: {
-            ...context,
-            speechRegions: undefined,
-            segments: context.segments.map((s) => ({
-              ...s,
-              source: s.sourceIndex,
+          if (referenceTextTemplate) setBusy("Matching reference text layout");
+          else if (reference) setBusy("Matching reference text and pacing");
+          const payload = {
+            mode: "chat",
+            captionPhrasesV1: true,
+            referenceLayoutV1: true,
+            referenceTextMotionV1: true,
+            referenceBoxesV1: true,
+            referenceTextTemplate,
+            prompt: requestPrompt,
+            responseLanguage: replyLanguage,
+            messages: messages.slice(-10).map((entry) => ({
+              ...entry,
+              text: entry.text.slice(0, 2000),
             })),
-            overlays: doc.overlays.map((o) => ({
-              start: o.start,
-              centerX: o.x,
-              centerY: o.y,
-              width: o.width,
-              segment: {
-                id: o.id,
-                source: o.sourceIndex,
-                start: o.sourceStart,
-                end: o.sourceStart + (o.end - o.start) * (o.speed ?? 1),
-                speed: o.speed ?? 1,
-                volume: o.volume ?? 0,
-                appearance: o.appearance,
-              },
+            document: {
+              ...context,
+              speechRegions: undefined,
+              segments: context.segments.map((s) => ({
+                ...s,
+                source: s.sourceIndex,
+              })),
+              overlays: doc.overlays.map((o) => ({
+                start: o.start,
+                centerX: o.x,
+                centerY: o.y,
+                width: o.width,
+                segment: {
+                  id: o.id,
+                  source: o.sourceIndex,
+                  start: o.sourceStart,
+                  end: o.sourceStart + (o.end - o.start) * (o.speed ?? 1),
+                  speed: o.speed ?? 1,
+                  volume: o.volume ?? 0,
+                  appearance: o.appearance,
+                },
+              })),
+              audioClips: doc.audio.map((a) => ({
+                start: a.start,
+                lane: a.lane,
+                fadeIn: a.fadeIn,
+                fadeOut: a.fadeOut,
+                isMuted: a.muted ?? false,
+                segment: {
+                  id: a.id,
+                  source: a.sourceIndex,
+                  start: a.sourceStart,
+                  end: a.sourceStart + (a.end - a.start) * (a.speed ?? 1),
+                  speed: a.speed ?? 1,
+                  volume: a.volume,
+                },
+              })),
+            },
+            sources: doc.sources.map((s) => ({
+              name: s.name,
+              isAudioOnly: s.kind === "audio",
             })),
-            audioClips: doc.audio.map((a) => ({
-              start: a.start,
-              lane: a.lane,
-              fadeIn: a.fadeIn,
-              fadeOut: a.fadeOut,
-              isMuted: a.muted ?? false,
-              segment: {
-                id: a.id,
-                source: a.sourceIndex,
-                start: a.sourceStart,
-                end: a.sourceStart + (a.end - a.start) * (a.speed ?? 1),
-                speed: a.speed ?? 1,
-                volume: a.volume,
-              },
-            })),
-          },
-          sources: doc.sources.map((s) => ({
-            name: s.name,
-            isAudioOnly: s.kind === "audio",
-          })),
-          sourceDurations: doc.sources.map((s) => s.duration),
-          selectedClipID:
-            selectedLayer?.track !== "texts"
-              ? selectedLayer?.id || selected
-              : selected,
-          selectedCaptionID: selectedText || null,
-          playhead,
-          captionFormat: doc.captionFormat,
-          supportedOperations,
-          reference,
-        };
-        const reply = await api("ai/chat", payload);
-        let d = context;
-        if (reply.generateCaptions || reply.captionFormat)
-          d = captions(
-            await ensureWords(d),
-            reply.captionFormat || d.captionFormat,
-          );
-        d = applyOperations(d, reply.operations);
-        if (reply.generateCaptions || reply.captionFormat)
-          d = referenceCaptionPhrases(d, reply.captionPhrases);
-        if (reference) {
-          const { width, height } = canvasSize(d);
-          d = await calibrateReferenceText(
-            context,
-            d,
-            reply.referenceLayouts,
-            width,
-            height,
-            reference.textObservations,
-          );
-        }
-        if (reference?.safePlacement) {
-          const { width, height } = canvasSize(d);
-          const result = await protectReferenceText(context, d, width, height);
-          d = result.document;
-        }
-        if (reply.operations.length || d !== doc) {
-          const saved = {
-            ...projectRef.current!,
-            document: d,
-            updatedAt: Date.now(),
+            sourceDurations: doc.sources.map((s) => s.duration),
+            selectedClipID:
+              selectedLayer?.track !== "texts"
+                ? selectedLayer?.id || selected
+                : selected,
+            selectedCaptionID: selectedText || null,
+            playhead,
+            captionFormat: doc.captionFormat,
+            supportedOperations,
+            reference,
           };
-          change(d, saved);
-          await saveProject(saved);
-          setProjects(await listProjects());
+          const reply = await api("ai/chat", payload);
+          activeSignal?.throwIfAborted();
+          if (typeof reply.message !== "string" || !reply.message.trim() ||
+              !Array.isArray(reply.operations) ||
+              reply.operations.some((op: unknown) => !op || typeof op !== "object"))
+            throw Error("Eva’s reply could not be read. Send your message again.");
+          let d = context;
+          const styleCycle = reference ? reply.captionStyleCycle : undefined;
+          const usesStyleCycle = styleCycle?.length > 0;
+          if (reply.generateCaptions || reply.captionFormat) {
+            d = await ensureWords(d);
+            if (!usesStyleCycle)
+              d = captions(d, reply.captionFormat || d.captionFormat);
+          }
+          const fittedBoxes = new Set<string>();
+          const boxContext = reference
+            ? await prepareReferenceBoxes(reply.operations)
+            : null;
+          if (reply.operations.length)
+            d = applyOperations(
+              d,
+              reply.operations,
+              boxContext
+                ? (layer, box, result) => {
+                    const { width, height } = canvasSize(result);
+                    fittedBoxes.add(layer.id);
+                    return calibratedReferenceBox(
+                      boxContext, layer, box, width, height,
+                      reference?.textObservations,
+                    );
+                  }
+                : undefined,
+            );
+          if (usesStyleCycle) {
+            // Regenerate against the final segments. Cutting prebuilt caption spans
+            // can split a word into two layers and advance the cycle twice.
+            d = applyCaptionStyleCycle(
+              captions(d, reply.captionFormat),
+              styleCycle,
+            );
+          } else if (reply.generateCaptions || reply.captionFormat) {
+            d = referenceCaptionPhrases(d, reply.captionPhrases);
+          }
+          if (reference) {
+            const { width, height } = canvasSize(d);
+            const layouts = usesStyleCycle
+              ? reply.referenceLayouts?.filter(
+                  (layout: { scope: string }) => layout.scope !== "captions",
+                )
+              : reply.referenceLayouts;
+            d = await calibrateReferenceText(
+              context,
+              d,
+              layouts,
+              width,
+              height,
+              reference.textObservations,
+              fittedBoxes,
+            );
+          }
+          if (reference?.safePlacement) {
+            const { width, height } = canvasSize(d);
+            const result = await protectReferenceText(
+              context, d, width, height, fittedBoxes,
+            );
+            d = result.document;
+          }
+          const current = projectRef.current;
+          activeSignal?.throwIfAborted();
+          if (current?.id !== initiatingProject.id)
+            throw Error("Reopen the original edit before sending this message again.");
+          if (d !== current.document && d !== doc) {
+            fitLayers(d);
+            if (JSON.stringify(d) !== JSON.stringify(current.document)) {
+              const saved = { ...current, document: d, updatedAt: Date.now() };
+              await saveProject(saved);
+              change(d, saved);
+              persistedProject.current = saved;
+              void persistRemoteProject(saved).catch(() => {});
+              await listProjects().then(setProjects).catch(fail);
+            }
+          }
+          if (backgroundRequested.current)
+            setNotice(
+              uiText("EditAI finished. Your changes are saved in Edits."),
+            );
+          setMessages((m) => [...m, { role: "assistant", text: reply.message }]);
+        } catch (error) {
+          setMessages((m) => m.filter((entry) => entry !== outgoing));
+          setPrompt((value) => value || draft);
+          throw error;
         }
-        if (backgroundRequested.current)
-          setNotice(
-            uiText("EditAI finished. Your changes are saved in Edits."),
-          );
-        setMessages((m) => [...m, { role: "assistant", text: reply.message }]);
       },
       "chat",
     );
@@ -2789,6 +3308,7 @@ export default function App({
           abort.current!.signal,
         );
         if (b) download(b, project.title + ".mp4");
+        await clearNewProjectBadge(project).catch(() => {});
         setNotice(
           desktop()
             ? "MP4 exported to Downloads. Your editable project is saved."
@@ -3003,6 +3523,7 @@ export default function App({
       "Your cut and captions are ready.",
       "Your captions are ready.",
       "Your footage is ready.",
+      "No speech detected. Your original footage is saved.",
     ].some((message) => notice === message || notice === uiText(message)) &&
     firstCutTarget.current?.project.firstCutTask?.status === "complete";
   const busyUI = aiBusy && !chatWorking && !firstCut && !backgroundAI && (
@@ -3066,9 +3587,22 @@ export default function App({
         >
           {uiText("Cancel media processing")}
         </Button>
+        {batchItemAbort.current && (
+          <Button secondary onClick={cancelActiveBatchItem}>
+            {uiText("Cancel this edit")}
+          </Button>
+        )}
       </div>
     </div>
   );
+  const resumableProject =
+    screen === "home" && !busy
+      ? projects.find(
+          (item) =>
+            item.firstCutTask?.status === "pending" ||
+            item.firstCutTask?.status === "failed",
+        )
+      : undefined;
   return (
     <AppThemeContext.Provider value={appTheme}>
       <input
@@ -3100,10 +3634,13 @@ export default function App({
         hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f)
-            void run("Preparing your style reference", async () =>
-              setReference(await makeReference(f, setBusy)),
-            );
+          const owner = projectRef.current?.id;
+          if (f && owner)
+            void run("Preparing your style reference", async () => {
+              const next = await makeReference(f, setBusy);
+              activeSignal?.throwIfAborted();
+              if (projectRef.current?.id === owner) setReference(next);
+            });
           e.target.value = "";
         }}
       />
@@ -3319,7 +3856,7 @@ export default function App({
                 sources={upload.project.document.sources}
                 urls={urls}
                 sizes={upload.media.map((item) => item.file.size)}
-                preparing={busy === "Importing your footage"}
+                preparing={!!busy && !firstCut}
                 processing={firstCut}
                 stage={firstCutStage}
                 progress={progress}
@@ -3338,36 +3875,32 @@ export default function App({
             )}
             {screen === "home" && (
               <main className="dashboard">
-                {!busy &&
-                  projects.some(
-                    (p) =>
-                      p.firstCutTask &&
-                      ["pending", "failed"].includes(p.firstCutTask.status),
-                  ) && (
-                    <div className="saved-edit-status">
-                      <p>
-                        {uiText(
-                          "An automatic edit is saved and ready to resume.",
-                        )}
-                      </p>
-                      <Button
-                        secondary
-                        onClick={() => {
-                          const p = projects.find(
-                            (p) =>
-                              p.firstCutTask &&
-                              ["pending", "failed"].includes(
-                                p.firstCutTask.status,
-                              ),
-                          );
-                          if (p)
-                            void sendUpload({ project: p, media: [] }, true);
-                        }}
-                      >
-                        {uiText("Resume editing")}
+                {resumableProject && (
+                  <div className="saved-edit-status">
+                    <p>
+                      {resumableProject.firstCutTask?.failureMessage
+                        ? `${resumableProject.title}: ${resumableProject.firstCutTask.failureMessage}`
+                        : uiText(
+                            "An automatic edit is saved and ready to resume.",
+                          )}
+                    </p>
+                    {resumableProject.firstCutTask?.status === "failed" &&
+                      !resumableProject.firstCutTask.retryAt && (
+                        <Button secondary onClick={() =>
+                          void sendUpload({ project: resumableProject, media: [] }, true)}>
+                          {uiText("Resume editing")}
+                        </Button>
+                      )}
+                    <Button secondary onClick={() => void cancelSavedEditing(resumableProject).catch(fail)}>
+                      {uiText("Cancel edit")}
+                    </Button>
+                    {resumableProject.firstCutTask?.batchRunId && (
+                      <Button secondary onClick={() => void cancelSavedEditing(resumableProject, true).catch(fail)}>
+                        {uiText("Cancel batch")}
                       </Button>
-                    </div>
-                  )}
+                    )}
+                  </div>
+                )}
 
                 <div className="dashboard-grid">
                   <section
@@ -3465,7 +3998,7 @@ export default function App({
                 </div>
                 {projects.length ? (
                   <div className="project-grid">
-                    {projects.slice(0, 4).map((p) => (
+                    {projects.slice(0, 6).map((p) => (
                       <ProjectCard
                         key={p.id}
                         p={p}
@@ -3964,13 +4497,7 @@ export default function App({
                     ) : (
                       <>
                         <EditorSourceLibrary
-                          key={
-                            editorPanel === "audio"
-                              ? "audio"
-                              : editorPanel === "overlays"
-                                ? "overlay"
-                                : "all"
-                          }
+                          key={project!.id + ":" + editorPanel}
                           doc={doc}
                           urls={urls}
                           mode={
@@ -3980,18 +4507,14 @@ export default function App({
                                 ? "overlay"
                                 : "all"
                           }
-                          onImport={() => {
-                            mediaKind.current =
-                              editorPanel === "audio"
-                                ? "audio"
-                                : editorPanel === "overlays"
-                                  ? "overlay"
-                                  : "clip";
-                            replacingAudio.current = null;
-                            extraInput.current?.click();
-                          }}
+                          onImport={() => pickAdditionalMedia(
+                            editorPanel === "audio" ? "audio" : editorPanel === "overlays" ? "overlay" : "clip",
+                          )}
                           onRemove={(index) => void removeLibraryMedia(index)}
                           removing={removingMedia || !!busy}
+                          projects={projects}
+                          projectId={project!.id}
+                          onReuse={(origin, source, role) => void reuseLibraryMedia(origin, source, role)}
                         />
                       </>
                     )}
@@ -4084,6 +4607,7 @@ export default function App({
                                 : ""
                           }
                           time={playhead}
+                          onlySelectedText={onlySelectedText}
                           onChange={change}
                           onSelect={(id, track) => {
                             setSelectedText(track === "texts" ? id : "");
@@ -4123,6 +4647,20 @@ export default function App({
                         />
                       )}
                     </div>
+                    {previewSourceError && (
+                      <div className="preview-recovery" role="status">
+                        <span>{uiText("The preview couldn’t load this clip.")}</span>
+                        <button
+                          type="button"
+                          onClick={() => void retryPreview()}
+                          disabled={retryingPreview}
+                        >
+                          {uiText(
+                            retryingPreview ? "Reloading preview…" : "Retry preview",
+                          )}
+                        </button>
+                      </div>
+                    )}
                     <div className="transport">
                       <span>
                         {time(playhead)}
@@ -4260,25 +4798,27 @@ export default function App({
                           }
                         >
                           <summary>{uiText("Text style")}</summary>
-                          <label className="checkbox">
-                            <input
-                              type="checkbox"
-                              checked={onlySelectedText}
-                              disabled={!textLayer}
-                              onChange={(e) =>
-                                setOnlySelectedText(e.target.checked)
-                              }
-                            />
-                            {uiText("Only apply style to selected text")}
-                          </label>
+                          {!manualTextSelected && (
+                            <label className="checkbox">
+                              <input
+                                type="checkbox"
+                                checked={onlySelectedText}
+                                disabled={!textLayer}
+                                onChange={(e) =>
+                                  setOnlySelectedText(e.target.checked)
+                                }
+                              />
+                              {uiText("Only apply to selected text")}
+                            </label>
+                          )}
                           <FontPreviewPicker
                             font={
-                              (onlySelectedText && textLayer
+                              (individualTextStyle
                                 ? textLayer.font
                                 : doc.captionStyle?.font) || "TikTok Sans"
                             }
                             weight={
-                              onlySelectedText && textLayer
+                              individualTextStyle
                                 ? (textLayer.fontWeight ?? 600)
                                 : (doc.captionStyle?.fontWeight ??
                                   DEFAULT_TEXT_STYLE.fontWeight)
@@ -4343,11 +4883,7 @@ export default function App({
                           setCropping(true);
                         }}
                         onExtract={detachClipAudio}
-                        onReplace={(id) => {
-                          mediaKind.current = "audio";
-                          replacingAudio.current = id;
-                          extraInput.current?.click();
-                        }}
+                        onReplace={(id) => pickAdditionalMedia("audio", id)}
                       />
                     )}
                   </div>
@@ -4524,11 +5060,7 @@ export default function App({
                         setTool("clip");
                       }
                     }}
-                    onAddAudio={() => {
-                      mediaKind.current = "audio";
-                      replacingAudio.current = null;
-                      extraInput.current?.click();
-                    }}
+                    onAddAudio={() => pickAdditionalMedia("audio")}
                     onAddText={addTextLayer}
                     playing={playing}
                     getPlaybackTime={getPlaybackTime}
@@ -4539,10 +5071,7 @@ export default function App({
                     onFilesDrop={(files, drop) => void addMedia(files, drop)}
                     onChange={change}
                     onError={fail}
-                    onAdd={() => {
-                      mediaKind.current = "clip";
-                      extraInput.current?.click();
-                    }}
+                    onAdd={() => pickAdditionalMedia("clip")}
                   />
                 </div>
               </div>
@@ -5016,93 +5545,235 @@ export default function App({
             )}
             {screen === "batch" && (
               <Batch
-                onDone={async (groups, useAI) => {
+                canUseAI={Boolean(session?.profile.consent)}
+                onDone={async (groups, { autoCut, addCaptions }) => {
+                  const automaticEditing = autoCut || addCaptions;
                   await run("Creating batch projects", async () => {
-                    const saved: Project[] = [];
+                    const saved: {
+                      project: Project;
+                      media: { id: string; file: File; mime: string }[];
+                      job: string;
+                    }[] = [];
                     const storageFailures: string[] = [];
                     for (let n = 0; n < groups.length; n++) {
                       activeSignal?.throwIfAborted();
-                      if (groups[n].length > 50)
-                        throw Error("Choose at most 50 clips per project.");
-                      const d = newDocument();
-                      const media: { id: string; file: File; mime: string }[] =
-                        [];
-                      for (const f of groups[n]) {
-                        const source = await probe(f);
-                        if (source.kind !== "video")
-                          throw Error("Choose video clips.");
-                        await saveMedia(source.id, f, source.mime);
-                        media.push({
-                          id: source.id,
-                          file: f,
-                          mime: source.mime,
-                        });
-                        d.sources.push(source);
-                        d.segments.push(
-                          newSegment(d.sources.length - 1, source.duration),
-                        );
-                      }
-                      const p: Project = {
-                        id: crypto.randomUUID(),
-                        title:
-                          `Batch ${n + 1} — ${groups[n][0].name.replace(/\.[^.]+$/, "")}`.slice(
-                            0,
-                            140,
-                          ),
-                        document: d,
-                        updatedAt: Date.now(),
-                      };
-                      await saveProject(p);
+                      const media: { id: string; file: File; mime: string }[] = [];
                       try {
-                        await syncProject(p, media);
-                      } catch (e: any) {
-                        if (e.name === "AbortError") throw e;
-                        storageFailures.push(e.message);
+                        if (groups[n].length > 50)
+                          throw Error("Choose at most 50 clips per project.");
+                        const d = newDocument();
+                        for (const f of groups[n]) {
+                          activeSignal?.throwIfAborted();
+                          const source = await probe(f);
+                          if (source.kind !== "video")
+                            throw Error("Choose video clips.");
+                          media.push({
+                            id: source.id,
+                            file: f,
+                            mime: source.mime,
+                          });
+                          d.sources.push(source);
+                          d.segments.push(
+                            newSegment(d.sources.length - 1, source.duration),
+                          );
+                        }
+                        for (const { id, file, mime } of media) {
+                          activeSignal?.throwIfAborted();
+                          await saveMedia(id, file, mime);
+                        }
+                        activeSignal?.throwIfAborted();
+                        const p: Project = {
+                          id: crypto.randomUUID(),
+                          title:
+                            `Batch ${n + 1} — ${groups[n][0].name.replace(/\.[^.]+$/, "")}`.slice(
+                              0,
+                              140,
+                            ),
+                          document: d,
+                          updatedAt: Date.now(),
+                          isNew: true,
+                        };
+                        await saveProject(p);
+                        saved.push({ project: p, media, job: crypto.randomUUID() });
+                      } catch (error) {
+                        await Promise.allSettled(media.map(({ id }) => deleteUnusedMedia(id)));
+                        activeSignal?.throwIfAborted();
+                        storageFailures.push(`Batch ${n + 1}: ${errorMessage(error)}`);
                       }
-                      saved.push(p);
                       setProgress(((n + 1) / groups.length) * 0.2);
                     }
-                    let completed = 0;
-                    const failures: string[] = [];
-                    if (useAI)
-                      for (let i = 0; i < saved.length; i++) {
-                        activeSignal?.throwIfAborted();
-                        const p = saved[i];
-                        try {
-                          setBusy(
-                            `Editing batch video ${i + 1} of ${saved.length}`,
-                          );
-                          const d = await ensureWords(p.document, p);
-                          activeSignal?.throwIfAborted();
-                          const plan = await api("ai/edit", { words: d.words });
-                          activeSignal?.throwIfAborted();
-                          p.document = applyAutomaticCuts(d, [
-                            ...planCuts(d, plan),
-                            ...(d.quietCuts || []),
-                          ]);
-                          p.updatedAt = Date.now();
-                          await saveProject(p);
-                          await api("projects", {
-                            id: p.id,
-                            title: p.title,
-                            document: p.document,
-                          });
-                          completed++;
-                        } catch (e: any) {
-                          if (e.name === "AbortError") throw e;
-                          failures.push(p.title + ": " + e.message);
-                        }
-                        setProgress((i + 1) / saved.length);
+                    if (!saved.length) throw Error(storageFailures[0] || "Choose at least one video.");
+                    const admission = {
+                      runId: crypto.randomUUID(),
+                      items: saved.map(({ project, media, job }) => ({
+                        project: project.id, job, sources: media.map(({ id }) => id),
+                      })),
+                      autoCut,
+                      addCaptions,
+                    };
+                    if (automaticEditing) {
+                      for (const item of saved) {
+                        item.project.firstCutTask = {
+                          id: item.job,
+                          batchRunId: admission.runId,
+                          batchAdmission: admission,
+                          status: "pending",
+                          progress: 0,
+                          provider: session.profile.choice,
+                          startedAt: Date.now(),
+                          autoCut,
+                          addCaptions,
+                        };
                       }
-                    setProjects(await listProjects());
-                    setScreen("library");
-                    setNotice(
-                      useAI
-                        ? `${saved.length} projects saved; ${completed} AI edits completed${failures.length ? `. ${failures.length} kept as original drafts.` : "."}`
-                        : "Batch projects saved.",
-                    );
-                    if (storageFailures.length || failures.length)
-                      setError(storageFailures[0] || failures[0]);
+                      await saveProjects(saved.map(({ project }) => project));
+                    }
+                    let grants: Map<string, string>;
+                    try {
+                      grants = await admitBatch(admission);
+                      for (const { project, job } of saved) {
+                        if (project.firstCutTask) project.firstCutTask = {
+                          ...project.firstCutTask,
+                          batchAdmission: undefined,
+                          batchGrant: grants.get(job),
+                        };
+                      }
+                    } catch (error) {
+                      if (automaticEditing && (!unloading.current || activeSignal?.aborted)) {
+                        const cancelled = activeSignal?.aborted;
+                        const failure = taskFailure(error);
+                        await saveProjects(saved.map(({ project }) => ({
+                          ...project,
+                          firstCutTask: {
+                            ...project.firstCutTask!,
+                            status: cancelled ? "cancelled" : "failed",
+                            ...(cancelled ? {} : failure),
+                          },
+                        })));
+                        if (!cancelled && failure.retryAt) setNotice(failure.failureMessage);
+                      }
+                      setProjects(await listProjects());
+                      if (!activeSignal?.aborted) setScreen("library");
+                      if (!automaticEditing || !taskFailure(error).retryAt) throw error;
+                      return;
+                    }
+                    try {
+                      for (const { project, media, job } of saved) {
+                        activeSignal?.throwIfAborted();
+                        try {
+                          await syncProject(project, media, grants.get(job));
+                        } catch (error) {
+                          activeSignal?.throwIfAborted();
+                          storageFailures.push(errorMessage(error));
+                        }
+                      }
+                      let completed = 0;
+                      let silent = 0;
+                      let deferred = 0;
+                      const failures: { message: string; url?: string }[] = [];
+                      if (automaticEditing)
+                        for (let i = 0; i < saved.length; i++) {
+                          activeSignal?.throwIfAborted();
+                          const p = saved[i].project;
+                          const task = p.firstCutTask!;
+                          const batchSignal = activeSignal;
+                          const itemAbort = new AbortController();
+                          batchItemAbort.current = itemAbort;
+                          activeSignal = batchSignal
+                            ? AbortSignal.any([batchSignal, itemAbort.signal])
+                            : itemAbort.signal;
+                          try {
+                            setBusy(
+                              `Editing batch video ${i + 1} of ${saved.length}`,
+                            );
+                            const transcribed = await ensureWords(p.document, p, true);
+                            activeSignal?.throwIfAborted();
+                            let edited = transcribed;
+                            const hasSpeech = transcribed.words.some((word) => !isNonSpeechMarker(word.text));
+                            if (hasSpeech && autoCut) {
+                              requireAudioAnalysis(transcribed, QUIET_CUT_VERSION);
+                              const plan = await api("ai/edit", {
+                                words: transcribed.words,
+                                jobId: task.id,
+                              }, undefined, task.batchGrant);
+                              activeSignal?.throwIfAborted();
+                              edited = applyAutomaticCuts(transcribed, [
+                                ...planCuts(transcribed, plan),
+                                ...(transcribed.quietCuts || []),
+                              ]);
+                            }
+                            if (hasSpeech && addCaptions)
+                              edited = captions(edited, edited.captionFormat);
+                            const finished: Project = {
+                              ...p,
+                              document: fitLayers(edited),
+                              updatedAt: Date.now(),
+                              firstCutTask: {
+                                ...task,
+                                status: "complete",
+                                progress: 1,
+                              },
+                            };
+                            await saveProject(finished);
+                            if (hasSpeech) completed++;
+                            else silent++;
+                            try {
+                              await persistRemoteProject(finished, task.batchGrant);
+                            } catch (e: any) {
+                              if (e.name === "AbortError") throw e;
+                              storageFailures.push(e.message);
+                            }
+                          } catch (e: any) {
+                            const cancelled = Boolean(activeSignal?.aborted);
+                            if (unloading.current && !cancelled) return;
+                            const failure = taskFailure(e, task.retryCount);
+                            try {
+                              const draft = (await listProjects()).find((item) => item.id === p.id);
+                              if (draft?.firstCutTask?.status !== "complete")
+                                await saveProject({
+                                  ...(draft || p),
+                                  firstCutTask: {
+                                    ...task,
+                                    status: cancelled ? "cancelled" : "failed",
+                                    ...(cancelled ? {} : failure),
+                                  },
+                                });
+                            } catch (storageError) {
+                              storageFailures.push(errorMessage(storageError));
+                            }
+                            if (batchSignal?.aborted) throw e;
+                            if (!cancelled && failure.retryAt) deferred++;
+                            else if (!cancelled) failures.push({
+                              message: p.title + ": " + errorMessage(e),
+                              url: e?.url,
+                            });
+                          } finally {
+                            batchItemAbort.current = null;
+                            activeSignal = batchSignal;
+                          }
+                          setProgress((i + 1) / saved.length);
+                        }
+                      setProjects(await listProjects());
+                      setScreen("library");
+                      setNotice(
+                        automaticEditing
+                          ? `${saved.length} projects saved; ${completed} ${autoCut ? "AI edits completed" : "captioned"}${silent ? `; ${silent} saved without speech` : ""}${deferred ? `. ${deferred} waiting to continue automatically` : ""}${failures.length ? `. ${failures.length} can be resumed from Home.` : "."}`
+                          : "Batch projects saved.",
+                      );
+                      if (failures.length) fail(failures[0]);
+                      else if (storageFailures.length) setError(storageFailures[0]);
+                    } finally {
+                      if (automaticEditing && activeSignal?.aborted) {
+                        const ids = new Set(saved.map(({ job }) => job));
+                        const pending = (await listProjects()).filter(({ firstCutTask }) =>
+                          firstCutTask && ids.has(firstCutTask.id) &&
+                          (firstCutTask.status === "pending" || firstCutTask.status === "failed"));
+                        await saveProjects(pending.map((project) => ({
+                          ...project,
+                          firstCutTask: { ...project.firstCutTask!, status: "cancelled" },
+                        })));
+                        setProjects(await listProjects());
+                      }
+                    }
                   });
                 }}
               />
@@ -5449,6 +6120,16 @@ export default function App({
                     {uiText("View progress")}
                   </Button>
                 )}
+                {firstCut && upload?.project.firstCutTask?.batchRunId && (
+                  <Button secondary onClick={() => void cancelSavedEditing(upload.project, true).catch(fail)}>
+                    {uiText("Cancel batch")}
+                  </Button>
+                )}
+                {batchItemAbort.current && (
+                  <Button secondary onClick={cancelActiveBatchItem}>
+                    {uiText("Cancel this edit")}
+                  </Button>
+                )}
               </div>
               <IconButton
                 label={uiText("Cancel current operation")}
@@ -5473,6 +6154,11 @@ export default function App({
                 <progress value={progress} max={1} aria-label={uiText(busy)} />
               )}
             </div>
+            {batchItemAbort.current && (
+              <Button secondary onClick={cancelActiveBatchItem}>
+                {uiText("Cancel this edit")}
+              </Button>
+            )}
             <IconButton
               label={uiText("Cancel current operation")}
               onClick={() => {

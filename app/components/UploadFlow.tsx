@@ -403,7 +403,7 @@ export function UploadFlow({
             </button>
             <button
               className="upload-send"
-              disabled={preparing || !ready || !!error || !!playbackError}
+              disabled={preparing || !ready || !!playbackError}
               onClick={() => {
                 video.current?.pause();
                 onSend({ autoCut, addCaptions });

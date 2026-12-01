@@ -201,11 +201,19 @@ export function TextStyleEditor({
       </fieldset>
       <details className="text-timing-layout">
         <summary>{uiText("Layout")}</summary>
+        <label>
+          <input
+            type="checkbox"
+            checked={text.italic ?? false}
+            onChange={(e) => onChange({ italic: e.target.checked })}
+          />
+          {uiText("Italic")}
+        </label>
         <Range
           label="Text box width"
           resetValue={0.86}
-          min={0.15}
-          max={0.94}
+          min={0.05}
+          max={0.96}
           value={text.boxWidth ?? 0.86}
           onChange={(boxWidth) => onChange({ boxWidth })}
         />
@@ -233,7 +241,7 @@ export function TextStyleEditor({
         <Range
           label="Line spacing"
           resetValue={0}
-          min={0}
+          min={-0.6}
           max={1}
           value={text.lineSpacing ?? 0}
           onChange={(lineSpacing) => onChange({ lineSpacing })}

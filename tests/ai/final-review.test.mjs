@@ -43,6 +43,41 @@ test("clean sources, meaningful complete repetition, dialogue, lists and distinc
   }
   assert.equal(deliveryWarnings({cuts: []}, cases.at(-1)).length, 0);
 });
+test("a full repeated lead-in with a later continuation cuts only the earlier delivery", async () => {
+  const prefix = ["They", "say", "the", "shop", "is", "still", "closed"];
+  const story = ["Listen.", ...prefix.slice(0, -1), "closed.", ...prefix, "as", "of", "today."];
+  const words = wordsFor(story).map((word, index) =>
+    index > prefix.length ? { ...word, start: word.start + 1.5, end: word.end + 1.5 } : word,
+  );
+  const result = await run(words);
+  assert.deepEqual(
+    selectedWords(result.plan, words).map((word) => word.text),
+    ["Listen.", ...prefix, "as", "of", "today."],
+  );
+  assert.equal(result.plan.cuts[0].kind, "retake");
+  const echo = words.map((word, i) =>
+    i === prefix.length ? { ...word, text: "closed?" } : word,
+  );
+  assert.deepEqual((await run(echo)).plan.cuts, []);
+});
+test("count-up sarcasm keeps every beat of a selected payoff while a changed count can be corrected", () => {
+  for (const [counts, noun] of [[["one", "two", "three"], "cup"], [["2", "4", "8"], "clip"]]) {
+    const tokens = ["It", "made", "not", counts[0], noun, "not", counts[1], noun,
+      "not", counts[2], noun, "but", counts[2], "today."];
+    const draft = { keeps: [
+      { firstWord: "original:0", lastWord: "original:7" },
+      { firstWord: "original:11", lastWord: "original:13" },
+    ] };
+    const joke = wordsFor(tokens);
+    assert.deepEqual(selectedWords(selectionPlan(draft, joke), joke), joke);
+
+    const correction = wordsFor(tokens.map((word, i) => i === 12 ? "nine" : word));
+    assert.deepEqual(
+      selectedWords(selectionPlan(draft, correction), correction),
+      [...correction.slice(0, 8), ...correction.slice(11)],
+    );
+  }
+});
 test("one bounded local pass removes a retained explicit correction while preserving its unique shared setup", async () => {
   const words = wordsFor(["The", "meeting", "is", "Monday.", "Sorry,", "I", "mean", "Tuesday."]);
   const {plan, calls, stages} = await run(words, {cuts: [cut(3, 6, 7, 7)]});
@@ -158,4 +193,77 @@ test("exact genuine-v5 overcut cannot replace a longer launch with its bare shor
   assert.equal(await finalReview(prior, words, async () => bad), prior, "the full preceding validated plan survives atomically");
   const proper = {cuts: [cut(9, 10, 11, 14)]};
   assert.equal(applyFinalReview(prior, words, proper, review).cuts.length, prior.cuts.length + 1);
+});
+
+test("successive conditional restarts keep the full final delivery", async () => {
+  const starts = [
+    ["Here", "is", "the", "risk."],
+    ["And", "if", "you", "tra"],
+    ["And", "if", "you", "travel", "with", "what", "somebody"],
+    ["And", "if", "you", "travel", "with", "what", "someone", "gives", "you,", "check", "the", "seal."],
+  ];
+  const tokens = starts.flat();
+  const words = wordsFor(tokens);
+  let boundary = 0;
+  for (const phrase of starts) {
+    for (let i = boundary; i < boundary + phrase.length; i++) {
+      words[i].start += boundary / 2;
+      words[i].end += boundary / 2;
+    }
+    boundary += phrase.length;
+  }
+  const { plan } = await run(words);
+  assert.deepEqual(selectedWords(plan, words).map(({ text }) => text),
+    [...starts[0], ...starts[3]]);
+  assert.ok(plan.cuts.every(({ replacementFirstWord }) => replacementFirstWord === words[15].id));
+
+  const distinct = words.map((word, index) => index === 14 ? { ...word, text: "nobody" } : word);
+  const distinctResult = await run(distinct);
+  assert.ok(selectedWords(distinctResult.plan, distinct).some(({ text }) => text === "nobody"));
+});
+
+test("paused incomplete glue is removed without removing the matching full clause", async () => {
+  const words = wordsFor(["The", "list", "is", "short.", "But", "that", "But", "that", "means", "we", "must", "check."]);
+  for (const word of words.slice(6)) {
+    word.start += 0.5;
+    word.end += 0.5;
+  }
+  const { plan } = await run(words);
+  assert.deepEqual(selectedWords(plan, words), [...words.slice(0, 4), ...words.slice(6)]);
+});
+
+test("a stitched repeated sentence is replaced by its complete clean recording", async () => {
+  const prefix = ["The", "forms", "you", "need", "for", "the", "winter", "term", "are", "different"];
+  const first = [...prefix, "from", "the", "ones", "for", "fall-"];
+  const final = [...prefix, "from", "the", "ones", "for", "spring."];
+  const words = wordsFor(["Check", "carefully.", ...first, ...final, "Verify", "the", "deadline."]);
+  const later = 2 + first.length;
+  for (const word of words.slice(later)) {
+    word.start += 0.5;
+    word.end += 0.5;
+  }
+  const selection = selectionPlan({ keeps: [
+    { firstWord: words[0].id, lastWord: words[1].id },
+    { firstWord: words[3].id, lastWord: words[2 + prefix.length - 1].id },
+    { firstWord: words[later + prefix.length].id, lastWord: words.at(-1).id },
+  ] }, words);
+  const result = await finalReview(selection, words, async () => ({ cuts: [] }));
+  assert.deepEqual(selectedWords(result, words), [...words.slice(0, 2), ...words.slice(later)]);
+
+  const changed = words.map((word, index) => index === later + 7 ? { ...word, text: "session" } : word);
+  const preserved = await finalReview(selection, changed, async () => ({ cuts: [] }));
+  assert.deepEqual(preserved, selection, "a different detail cannot be restored by an exact-take rule");
+});
+
+
+test("a padded ASR quantifier can still be an interrupted repeat", async () => {
+  const words = wordsFor(["When", "we", "checked", "half", "half", "of", "them", "failed."]);
+  words[3].end = words[4].start + .01;
+  words[3].start = words[2].end;
+  for (const w of words.slice(4)) { w.start += .65; w.end += .65; }
+  words[3].end = words[4].start;
+  const { plan } = await run(words);
+  assert.deepEqual(selectedWords(plan, words), [...words.slice(0, 3), ...words.slice(4)]);
+  const brief = wordsFor(words.map((word) => word.text));
+  assert.deepEqual((await run(brief)).plan.cuts, []);
 });

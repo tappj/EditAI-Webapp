@@ -1,14 +1,16 @@
-export const TEXT_ANIMATIONS = [
+export const MEDIA_ANIMATIONS = [
   "none",
   "fade",
   "pop",
   "zoom",
   "slide",
+] as const;
+export const TEXT_ANIMATIONS = [
+  ...MEDIA_ANIMATIONS,
+  "slideLeft",
+  "slideRight",
   "typewriter",
 ] as const;
-export const MEDIA_ANIMATIONS = TEXT_ANIMATIONS.filter(
-  (value) => value !== "typewriter",
-);
 export type Animation = (typeof TEXT_ANIMATIONS)[number];
 export type MotionSettings = {
   animationIn?: string;
@@ -87,6 +89,7 @@ export function motionAt(
   const result = {
     opacity: 1,
     scale: 1,
+    offsetX: 0,
     offsetY: 0,
     blur: 0,
     visibleCharacters: characters,
@@ -116,6 +119,12 @@ export function motionAt(
       case "slide":
         result.offsetY += (exiting ? -1 : 1) * (1 - p) * 0.045;
         result.opacity *= progress;
+        break;
+      case "slideLeft":
+      case "slideRight":
+        // Direction describes travel, for both entrance and exit.
+        result.offsetX +=
+          (animation === "slideLeft" ? 1 : -1) * (exiting ? -1 : 1) * (1 - p);
         break;
       case "typewriter":
         result.visibleCharacters = Math.min(

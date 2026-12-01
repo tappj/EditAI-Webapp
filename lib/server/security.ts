@@ -91,6 +91,7 @@ export async function limit(
   id: string,
   max: number,
   seconds: number,
+  message = "EditAI’s request limit was reached. Your work is saved.",
 ) {
   const bucket = Math.floor(Date.now() / 1000 / seconds);
   const r = await db
@@ -100,5 +101,7 @@ export async function limit(
     .bind(id + ":" + bucket, (bucket + 1) * seconds)
     .first<{ count: number }>();
   if ((r?.count || 0) > max)
-    throw new ApiError(429, "Too many requests. Please try again shortly.");
+    throw Object.assign(new ApiError(429, message), {
+      retryAt: (bucket + 1) * seconds * 1000,
+    });
 }

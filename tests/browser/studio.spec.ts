@@ -1125,8 +1125,8 @@ test("Edits selects across layouts and retries only the remaining deletion", asy
   const done = page.getByRole("button", { name: "Done", exact: true });
   expect((await grid.boundingBox())!.y).toBeCloseTo(gridTop);
   expect((await selectAll.boundingBox())!.height).toBe(toolbarHeight);
-  expect(await selectAll.evaluate((element) => element.offsetTop))
-    .toBe(await done.evaluate((element) => element.offsetTop));
+  expect(await selectAll.evaluate((element) => (element as HTMLElement).offsetTop))
+    .toBe(await done.evaluate((element) => (element as HTMLElement).offsetTop));
   await page.getByRole("button", { name: "Select all", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "3 selected" })).toBeVisible();
   await page.getByRole("button", { name: "Clear selection", exact: true }).click();
@@ -1157,8 +1157,8 @@ test("Edits selects across layouts and retries only the remaining deletion", asy
   const mobileGridTop = (await grid.boundingBox())!.y;
   await page.getByRole("button", { name: "Select", exact: true }).click();
   expect((await grid.boundingBox())!.y).toBeCloseTo(mobileGridTop);
-  expect(await selectAll.evaluate((element) => element.offsetTop))
-    .toBe(await done.evaluate((element) => element.offsetTop));
+  expect(await selectAll.evaluate((element) => (element as HTMLElement).offsetTop))
+    .toBe(await done.evaluate((element) => (element as HTMLElement).offsetTop));
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

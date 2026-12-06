@@ -58,11 +58,11 @@ try {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.reload();
   const button = page.getByRole("button", {
-    name: "See your time savings",
+    name: "Show how much time I will save",
     exact: true,
   });
   await expect(button).toBeEnabled();
-  await expect(button).toHaveCSS("background-color", "rgb(50, 106, 180)");
+  await expect(button).toHaveCSS("background-image", /linear-gradient/);
   await expect(page.getByRole("link", { name: "Back to EditAI" })).toHaveCount(
     0,
   );

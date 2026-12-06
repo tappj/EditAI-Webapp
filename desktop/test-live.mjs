@@ -379,7 +379,9 @@ try {
       : source;
     await inputs.nth(0).setInputFiles(sources);
     await inputs.nth(1).setInputFiles(sources);
-    await expect(page.locator(".batch-thumbnail")).toHaveCount(2);
+    await expect(page.locator(".batch-thumbnail")).toHaveCount(
+      Array.isArray(sources) ? sources.length * 2 : 2,
+    );
     if (report.workflowUI) report.workflowUI.batchThumbnails = true;
     await page.getByRole("checkbox", { name: /Auto Cut/ }).uncheck();
     await page.getByRole("button", { name: /Create 2 projects/ }).click();

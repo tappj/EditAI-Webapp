@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { newDocument, newSegment } from "../../lib/editor/model";
 const session = {
   screen: { id: "ready" },
   profile: {
@@ -1089,6 +1090,78 @@ test("AI failure preserves timeline and explains recovery", async ({
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
 });
 
+test("Edits selects across layouts and retries only the remaining deletion", async ({ page }) => {
+  await authenticated(page);
+  const timestamp = Date.now();
+  const backups = ["Intro", "Outro", "Keep"].map((title, index) => {
+    const document = newDocument();
+    document.sources = [{
+      id: crypto.randomUUID(), name: title + ".mp4", duration: 4,
+      width: 720, height: 1280, kind: "video", mime: "video/mp4",
+    }];
+    document.segments = [newSegment(0, 4)];
+    return { id: crypto.randomUUID(), title, document: JSON.stringify(document), updated_at: timestamp - index };
+  });
+  const deletes: string[] = [];
+  let rejectOutro = true;
+  await page.route("**/api/projects", (r) => r.fulfill({ json: { projects: backups } }));
+  await page.route("**/api/projects/*", (r) => {
+    const id = new URL(r.request().url()).pathname.split("/").at(-1)!;
+    deletes.push(id);
+    if (id === backups[1].id && rejectOutro)
+      return r.fulfill({ status: 503, json: { error: "Try the remaining edit again." } });
+    return r.fulfill({ json: { ok: true } });
+  });
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Edits/ }).first().click();
+  await expect(page.locator(".project-card")).toHaveCount(3);
+  const grid = page.locator(".project-grid");
+  const gridTop = (await grid.boundingBox())!.y;
+  const toolbarHeight = (await page.getByRole("group", { name: "Edits layout" }).boundingBox())!.height;
+  expect((await page.getByRole("button", { name: "Select", exact: true }).boundingBox())!.height)
+    .toBe(toolbarHeight);
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  const selectAll = page.getByRole("button", { name: "Select all", exact: true });
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  expect((await grid.boundingBox())!.y).toBeCloseTo(gridTop);
+  expect((await selectAll.boundingBox())!.height).toBe(toolbarHeight);
+  expect(await selectAll.evaluate((element) => (element as HTMLElement).offsetTop))
+    .toBe(await done.evaluate((element) => (element as HTMLElement).offsetTop));
+  await page.getByRole("button", { name: "Select all", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "3 selected" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear selection", exact: true }).click();
+  const remove = page.getByRole("button", { name: "Delete selected", exact: true });
+  await expect(remove).toBeDisabled();
+  await page.getByRole("checkbox", { name: "Select Intro", exact: true }).check();
+  await page.getByRole("button", { name: "List view", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "Select Intro", exact: true })).toBeChecked();
+  await page.getByRole("checkbox", { name: "Select Outro", exact: true }).check();
+  await remove.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toHaveAccessibleName("Delete selected edits?");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(deletes).toEqual([]);
+  await remove.click();
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Try the remaining edit again.");
+  await expect(dialog).toContainText("Outro");
+  expect(deletes).toEqual([backups[0].id, backups[1].id]);
+  rejectOutro = false;
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".project-card")).toHaveCount(1);
+  await expect(page.locator(".project-card")).toContainText("Keep");
+  expect(deletes).toEqual([backups[0].id, backups[1].id, backups[1].id]);
+  await done.click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileGridTop = (await grid.boundingBox())!.y;
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  expect((await grid.boundingBox())!.y).toBeCloseTo(mobileGridTop);
+  expect(await selectAll.evaluate((element) => (element as HTMLElement).offsetTop))
+    .toBe(await done.evaluate((element) => (element as HTMLElement).offsetTop));
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("large local media survives a browser reload and deletion removes its storage", async ({
   page,
 }) => {
@@ -1113,6 +1186,7 @@ test("large local media survives a browser reload and deletion removes its stora
       mimeType: "video/mp4",
       buffer: Buffer.concat([video, Buffer.alloc(5 * 1024 * 1024)]),
     });
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
   await sendUpload(page);
   await expect(page.getByRole("button", { name: "Split" })).toBeVisible();
   await page.getByRole("button", { name: "My Edits", exact: true }).click();
@@ -1364,7 +1438,7 @@ test("overlay and imported audio appear in actual exported media", async ({
   await expect(page.getByRole("status")).toContainText("MP4 exported");
 });
 
-test("reuse adds selected overlay and audio assets without copying the donor timeline", async ({ page }) => {
+test("reuse shows unique media from all edits and confirms imports", async ({ page }) => {
   await authenticated(page);
   let uploads = 0;
   await page.route("**/api/assets/*", (route) => {
@@ -1385,14 +1459,20 @@ test("reuse adds selected overlay and audio assets without copying the donor tim
   };
   const overlays = page.getByRole("button", { name: "Overlays workspace", exact: true });
   const audio = page.getByRole("button", { name: "Audio workspace", exact: true });
-  const sourceGrid = page.locator(".studio-library .source-grid");
+  const sourceGrid = page.locator(".studio-library > .source-grid");
+  const reusable = page.locator(".library-reuse-panel");
+  const openReuse = () => page.getByRole("button", { name: "Reuse from another edit", exact: true }).click();
+  const select = (asset: string) => reusable.getByRole("button", { name: "Select " + asset + " to import", exact: true });
+  const confirm = page.getByRole("dialog", { name: "Import media?" });
   const addFromOlderEdit = async (asset: string) => {
-    await page.getByRole("button", { name: "Reuse from another edit", exact: true }).click();
-    await page.getByRole("combobox", { name: "Choose an edit" }).selectOption({ label: "Donor" });
-    await page.getByRole("button", { name: "Reuse " + asset, exact: true }).click();
+    await select(asset).click();
+    await expect(confirm).toContainText(asset);
+    await expect(sourceGrid.getByText(asset, { exact: true })).toHaveCount(0);
+    await confirm.getByRole("button", { name: "Import", exact: true }).click();
     await expect(sourceGrid.getByText(asset, { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Already in this edit" })).toBeDisabled();
+    await expect(select(asset)).toHaveCount(0);
   };
+  const png = await readFile("outputs/overlay.png");
 
   await openStudio(page);
   await upload("Donor.mp4");
@@ -1400,36 +1480,67 @@ test("reuse adds selected overlay and audio assets without copying the donor tim
   await page.getByRole("button", { name: "Import overlay", exact: true }).click();
   await expect(page.locator("input[type=file]").nth(1)).toHaveAttribute("accept", "video/*,image/*");
   await page.locator("input[type=file]").nth(1).setInputFiles([
-    { name: "overlay.png", mimeType: "image/png", buffer: await readFile("outputs/overlay.png") },
+    { name: "overlay.png", mimeType: "image/png", buffer: png },
     { name: "Overlay footage.mp4", mimeType: "video/mp4", buffer: video },
+    { name: "Renamed Overlay.png", mimeType: "image/png", buffer: png },
   ]);
-  await expect(page.locator(".overlay-row .sequence-item")).toHaveCount(2);
+  await expect(page.locator(".overlay-row .sequence-item")).toHaveCount(3);
   const filters = page.locator(".library-filters");
   await expect(filters.getByRole("button")).toHaveText(["All", "Videos", "Images"]);
   await filters.getByRole("button", { name: "Images" }).click();
-  await expect(sourceGrid.locator(".source-card")).toHaveCount(1);
+  await expect(sourceGrid.locator(".source-card")).toHaveCount(2);
   await filters.getByRole("button", { name: "Videos" }).click();
   await expect(sourceGrid.locator(".source-card")).toHaveCount(2);
   await audio.click();
   await page.getByRole("button", { name: "Import audio", exact: true }).click();
   await page.locator("input[type=file]").nth(1).setInputFiles("outputs/music.wav");
   await expect(page.locator(".audio-row .sequence-item")).toHaveCount(1);
-  await expect.poll(() => uploads).toBe(4);
+  await expect.poll(() => uploads).toBe(5);
 
   await page.getByRole("button", { name: "My Edits", exact: true }).click();
   await page.getByRole("button", { name: "Home", exact: true }).click();
+  await upload("Other Donor.mp4");
+  await overlays.click();
+  await page.getByRole("button", { name: "Import overlay", exact: true }).click();
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 40;
+    canvas.height = 40;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#ff4696";
+    context.fillRect(0, 0, 40, 40);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await page.locator("input[type=file]").nth(1).setInputFiles({
+    name: "second donor.png", mimeType: "image/png", buffer: Buffer.from(image, "base64"),
+  });
+  await expect(page.locator(".overlay-row .sequence-item")).toHaveCount(1);
+  await page.getByRole("button", { name: "My Edits", exact: true }).click();
+  await page.getByRole("button", { name: "Home", exact: true }).click();
   await upload("Destination.mp4");
-  await expect.poll(() => uploads).toBe(5);
+  await expect.poll(() => uploads).toBe(8);
   await overlays.click();
   await expect(sourceGrid.getByText("overlay.png", { exact: true })).toHaveCount(0);
+  await openReuse();
+  await expect(reusable.locator(".reuse-card")).toHaveCount(2);
+  await expect(reusable.getByRole("combobox")).toHaveCount(0);
+  await expect(select("Donor.mp4")).toHaveCount(0);
+  await expect(select("Overlay footage.mp4")).toHaveCount(0);
+  await expect(select("Renamed Overlay.png")).toHaveCount(0);
+  await expect(select("second donor.png")).toBeVisible();
+  await expect(select("overlay.png").locator(".frame-samples > span")).toHaveCSS("background-image", /blob:/);
+  await select("overlay.png").click();
+  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(sourceGrid.getByText("overlay.png", { exact: true })).toHaveCount(0);
   await addFromOlderEdit("overlay.png");
-  await expect(page.getByRole("button", { name: "Reuse Donor.mp4", exact: true })).toHaveCount(0);
   await expect(page.locator(".overlay-row .sequence-item")).toHaveCount(0);
   await audio.click();
   await expect(sourceGrid.getByText("music.wav", { exact: true })).toHaveCount(0);
+  await openReuse();
+  await expect(select("music.wav").locator(".source-preview.audio")).toBeVisible();
   await addFromOlderEdit("music.wav");
   await expect(page.locator(".audio-row .sequence-item")).toHaveCount(0);
-  expect(uploads).toBe(5);
+  expect(uploads).toBe(8);
 
   await page.getByRole("button", { name: "My Edits", exact: true }).click();
   await page.getByRole("button", { name: "Home", exact: true }).click();
@@ -2122,6 +2233,7 @@ test("visual style references attach actual browser-decoded image frames to chat
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
   await sendUpload(page);
   await page
     .getByRole("button", { name: "Open EditAI chat", exact: true })
@@ -6721,7 +6833,7 @@ for (const autoCut of [true, false])
 test("Analyze and Transcribe run on upload, retain results on Stay, and discard temporary media on exit", async ({
   page,
   browserName,
-}) => {
+}, testInfo) => {
   await authenticated(page);
   let releaseSpeech!: () => void;
   const heldSpeech = new Promise<void>((resolve) => {
@@ -6800,6 +6912,12 @@ test("Analyze and Transcribe run on upload, retain results on Stay, and discard 
   await expect(
     page.getByRole("dialog", { name: "Leave this page?", exact: true }),
   ).toBeVisible();
+  const stay = page.getByRole("button", { name: "Stay", exact: true });
+  const leave = page.getByRole("button", { name: "Leave page", exact: true });
+  await expect(page.getByRole("dialog", { name: "Leave this page?" })).toHaveCSS("row-gap", "12px");
+  await expect(stay).toHaveCSS("min-height", "52px");
+  await expect(leave).toHaveCSS("min-height", "52px");
+  expect((await stay.boundingBox())!.width).toBeCloseTo((await leave.boundingBox())!.width);
   await page.getByRole("button", { name: "Stay", exact: true }).click();
   await expect(processing).toBeVisible();
   releaseSpeech();
@@ -6830,6 +6948,14 @@ test("Analyze and Transcribe run on upload, retain results on Stay, and discard 
   const videoBox = await page.locator(".analysis-video").boundingBox(),
     summaryBox = await page.locator(".summary-card").boundingBox();
   expect(summaryBox!.x).toBeGreaterThan(videoBox!.x + videoBox!.width);
+  const analysisDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download PDF", exact: true }).click();
+  const analysisFile = await analysisDownload;
+  expect(analysisFile.suggestedFilename()).toBe(`workflow-tool-portrait-${browserName} - Video analysis.pdf`);
+  await analysisFile.saveAs(testInfo.outputPath("analysis.pdf"));
+  const analysisPdf = await readFile(testInfo.outputPath("analysis.pdf"));
+  expect(analysisPdf.subarray(0, 5).toString()).toBe("%PDF-");
+  expect(analysisPdf.toString("latin1")).toContain("/Subtype /Image");
   await page.screenshot({
     path: "outputs/workflow-analyze.png",
     fullPage: true,
@@ -6857,10 +6983,18 @@ test("Analyze and Transcribe run on upload, retain results on Stay, and discard 
   await expect(
     page.getByRole("button", { name: "Copy transcript", exact: true }),
   ).toBeVisible({ timeout: 120000 });
+  const transcriptDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download PDF", exact: true }).click();
+  const transcriptFile = await transcriptDownload;
+  expect(transcriptFile.suggestedFilename()).toBe("fixture - Video transcript.pdf");
+  await transcriptFile.saveAs(testInfo.outputPath("transcript.pdf"));
+  const transcriptPdf = await readFile(testInfo.outputPath("transcript.pdf"));
+  expect(transcriptPdf.subarray(0, 5).toString()).toBe("%PDF-");
+  expect(transcriptPdf.toString("latin1")).toContain("/Subtype /Image");
   expect(speech).toBe(2);
   expect(summaries).toBe(1);
   expect(writes).toBe(0);
-  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await page.getByRole("button", { name: "Home", exact: true }).press("Enter");
   await expect(
     page.getByRole("heading", { name: "Welcome", exact: true }),
   ).toBeVisible();
@@ -8187,3 +8321,185 @@ test("preview text drags directly and text/video trim endpoints snap reciprocall
     .poll(() => saved.document.segments[0].end)
     .toBeCloseTo(before.end, 3);
 });
+
+test("text word effects, fitted backgrounds and horizontal animation samples render correctly", async ({ page }, testInfo) => {
+  const input = testInfo.outputPath("text-motion-source.mp4");
+  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+    "color=black:s=320x180:r=30", "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", input]);
+  await authenticated(page);
+  await openStudio(page);
+  await page.locator('input[type=file]').first().setInputFiles(input);
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await sendUpload(page);
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  const playhead = page.getByLabel("Timeline playhead", { exact: true });
+  await playhead.fill("0");
+  await page.getByRole("button", { name: "Add text", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Caption text", exact: true });
+  await editor.fill("One two three");
+  const textColor = page.getByRole("textbox", { name: "Text color hex", exact: true });
+  await textColor.fill("#ff00ff");
+  const summary = page.locator(".motion-controls > summary");
+  if (await summary.locator("..").getAttribute("open") === null) await summary.click();
+  const animation = (name: string) => page.getByRole("button", { name: "Animation: " + name, exact: true });
+  await animation("wordByWord").click();
+
+  const canvas = page.getByLabel("Video preview", { exact: true });
+  const stats = () => canvas.evaluate((element: HTMLCanvasElement) => {
+    const { width, height } = element;
+    const data = element.getContext("2d")!.getImageData(0, 0, width, height).data;
+    let lastMagenta = -1, magenta = 0, yellow = 0, blue = 0, topWhite = 0, bottomWhite = 0;
+    for (let y = 0; y < height; y++) {
+      let white = 0;
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const [r,g,b] = [data[i],data[i+1],data[i+2]];
+        if (r > 180 && g < 70 && b > 165) { lastMagenta = Math.max(lastMagenta, x); magenta++; }
+        if (r > 170 && g > 135 && b < 120) yellow++;
+        if (r < 85 && g > 55 && g < 150 && b > 140) blue++;
+        if (r > 220 && g > 220 && b > 220) white++;
+      }
+      if (y < height / 2) topWhite = Math.max(topWhite, white);
+      else bottomWhite = Math.max(bottomWhite, white);
+    }
+    return { lastMagenta, magenta, yellow, blue, topWhite, bottomWhite };
+  });
+
+  await playhead.fill("0.35");
+  await expect.poll(async () => (await stats()).magenta).toBeGreaterThan(20);
+  const first = (await stats()).lastMagenta;
+  await playhead.fill("1.35");
+  await expect.poll(async () => (await stats()).lastMagenta).toBeGreaterThan(first + 8);
+  const second = (await stats()).lastMagenta;
+  await playhead.fill("2.35");
+  await expect.poll(async () => (await stats()).lastMagenta).toBeGreaterThan(second + 8);
+  const full = (await stats()).lastMagenta;
+
+  await animation("wordHighlight").click();
+  await page.getByRole("checkbox", { name: "Word background" }).check();
+  await page.getByRole("checkbox", { name: "Enlarge the active word" }).check();
+  await playhead.fill("0.35");
+  await expect.poll(async () => (await stats()).yellow).toBeGreaterThan(20);
+  await expect.poll(async () => (await stats()).blue).toBeGreaterThan(20);
+  await expect.poll(async () => (await stats()).lastMagenta).toBeGreaterThanOrEqual(full - 2);
+
+  for (const [direction, sign] of [["slideLeft", 1], ["slideRight", -1]] as const) {
+    const sample = animation(direction).locator(".animation-sample");
+    await sample.scrollIntoViewIfNeeded();
+    await expect.poll(() => sample.evaluate((element) => element.getAnimations().length)).toBe(1);
+    const movement = await sample.evaluate((element) => {
+      const animation = element.getAnimations()[0];
+      animation.pause();
+      const offsetAt = (time: number) => {
+        animation.currentTime = time;
+        return new DOMMatrixReadOnly(getComputedStyle(element).transform).m41;
+      };
+      return [offsetAt(0), offsetAt(100), offsetAt(350)];
+    });
+    expect(movement[0] * sign).toBeGreaterThan(30);
+    expect(movement[1] * sign).toBeGreaterThan(0);
+    expect(Math.abs(movement[2])).toBeLessThan(0.1);
+  }
+  await animation("shake").click();
+  await expect(animation("shake")).toHaveAttribute("aria-pressed", "true");
+  await animation("none").click();
+  await editor.fill("Long line\nShort");
+  await page.getByRole("button", { name: "Text background white", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Tight lines", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => (await stats()).bottomWhite).toBeGreaterThan(20);
+  await expect.poll(async () => {
+    const { topWhite, bottomWhite } = await stats();
+    return topWhite / bottomWhite;
+  }).toBeGreaterThan(1.2);
+
+  await editor.fill("One two three");
+  await animation("wordByWord").click();
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const downloaded = page.waitForEvent("download", { timeout: 120000 });
+  await page.getByRole("button", { name: "Export video", exact: true }).click();
+  const output = testInfo.outputPath("word-effects.mp4");
+  await (await downloaded).saveAs(output);
+  const lastColoredColumn = (time: string) => {
+    const pixels = execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-ss", time,
+      "-i", output, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+    let last = -1;
+    for (let i = 0; i < pixels.length; i += 3)
+      if (pixels[i] > 150 && pixels[i + 1] < 100 && pixels[i + 2] > 145) last = Math.max(last, (i / 3) % 320);
+    return last;
+  };
+  const early = lastColoredColumn("0.35");
+  expect(early).toBeGreaterThan(0);
+  expect(lastColoredColumn("2.35")).toBeGreaterThan(early + 20);
+});
+
+for (const soundtrack of ["silent", "instrumental"] as const) {
+  test(`Eva infers the reference text workflow on ${soundtrack} footage`, async ({ page }, testInfo) => {
+    const input = testInfo.outputPath("b-roll.mp4");
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+      "color=blue:s=320x180:r=30", ...(soundtrack === "instrumental" ?
+        ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-c:a", "aac"] : []),
+      "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", input]);
+    await authenticated(page);
+    let saved: any;
+    let transcriptions = 0;
+    const requests: any[] = [];
+    await page.route("**/api/projects", (route) => {
+      if (route.request().method() === "POST") saved = route.request().postDataJSON();
+      return route.fulfill({
+        json: route.request().method() === "GET" ? { projects: [] } : { ok: true },
+      });
+    });
+    await page.route("**/api/ai/transcribe", (route) => {
+      transcriptions++;
+      return route.fulfill({json:{words:[{word:"[Music]",start:0,end:3}],text:"[Music]"}});
+    });
+    const refBox = {left:0.2,top:0.28,right:0.8,bottom:0.37,strokeWidth:0,lines:["My morning routine"]};
+    await page.route("**/api/ai/chat", (route) => {
+      const request = route.request().postDataJSON();
+      requests.push(request);
+      const title = request.document.texts.find((layer: any) => layer.kind === "text");
+      return route.fulfill({json:{
+        message: title ? "Matched your existing text." : "Added the editable text template.",
+        generateCaptions:false,
+        operations: title ? [{kind:"captionStyle",target:title.id,style:{font:"inter",italic:true},
+          referenceBox:refBox}] : [{kind:"addText",text:"[Your morning routine]",start:0.4,end:2.8,
+          style:{font:"inter",animationIn:"slideLeft"},referenceBox:refBox}],
+      }});
+    });
+    await openStudio(page);
+    await page.locator("input[type=file]").first().setInputFiles(input);
+    await page.getByRole("checkbox",{name:"Auto Cut",exact:true}).uncheck();
+    await sendUpload(page);
+    await page.getByRole("button",{name:"Open EditAI chat",exact:true}).click();
+    await page.getByRole("button",{name:"Add a style reference"}).click();
+    await page.locator("input[type=file]").nth(2).setInputFiles("outputs/fixture.mp4");
+    await expect(page.getByRole("button",{name:"Remove reference"})).toBeVisible({timeout:45000});
+    const prompt = page.getByLabel("Message EditAI");
+    const send = page.getByRole("button",{name:"Send message",exact:true});
+    await prompt.fill("Can you add captions like this?");
+    await send.click();
+    await expect(page.locator(".message.assistant").last()).toContainText("Added the editable text template.");
+    expect(requests[0].referenceTextMode).toBe("template");
+    expect(requests[0].referenceTextTemplate).toBe(true);
+    expect(requests[0].document.words).toEqual([]);
+    await expect.poll(() => saved?.document?.texts?.[0]?.text).toBe("[Your morning routine]");
+    const title = saved.document.texts[0];
+    expect(title.kind).toBe("text");
+    expect(title.anchor).toBeUndefined();
+    expect(title.animation).toBe("slideLeft");
+    expect(title.start).toBeCloseTo(0.4);
+    expect(title.end).toBeCloseTo(2.8);
+    const firstRecognitionCount = transcriptions;
+    if (soundtrack === "silent") expect(firstRecognitionCount).toBe(0);
+    else expect(firstRecognitionCount).toBe(1);
+
+    await prompt.fill("Can you edit in this style?");
+    await send.click();
+    await expect(page.locator(".message.assistant").last()).toContainText("Matched your existing text.");
+    expect(requests[1].referenceTextMode).toBe("restyle");
+    expect(transcriptions).toBe(firstRecognitionCount);
+    await expect.poll(() => saved?.document?.texts?.[0]?.italic).toBe(true);
+    expect(saved.document.texts).toHaveLength(1);
+    expect(saved.document.texts[0]).toMatchObject({id:title.id,text:title.text,start:title.start,end:title.end});
+  });
+}

@@ -108,6 +108,23 @@ const gateUI = {
     if (allowed) void shell.openExternal(allowed);
   },
 };
+async function claimHostedEvaMessage(key) {
+  const response = await fetch("https://editai.it.com/api/desktop-ai/eva-message", {
+    method: "POST",
+    headers: { origin: "https://editai.it.com", authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(12000),
+    redirect: "error",
+  }).catch(() => null);
+  const body = await response?.json().catch(() => null);
+  if (response?.ok && body?.ok === true) return;
+  if (response?.status === 429 && typeof body?.error === "string") {
+    throw Object.assign(new webPublik.ApiError(429, body.error), {
+      retryAt: typeof body.retryAt === "number" ? body.retryAt : undefined,
+    });
+  }
+  if (response?.status === 401) throw new webPublik.ApiError(401, "Sign in with publik to continue.");
+  throw new webPublik.ApiError(503, "Eva is temporarily unavailable. Try again shortly.");
+}
 async function unlockEditor() {
   ready = false;
   screen = null;
@@ -175,6 +192,8 @@ async function unlockEditor() {
         PUBLIK_APP_TOKEN: process.env.PUBLIK_APP_TOKEN,
       },
       provider,
+      undefined,
+      development ? false : claimHostedEvaMessage,
     );
     ready = true;
     await window.loadURL(appOrigin + "/");

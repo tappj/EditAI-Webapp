@@ -26,11 +26,13 @@ export function ProjectCard({
   open,
   remove,
   rename,
+  selection,
 }: {
   p: Project;
   open: () => void;
   remove: () => void;
   rename?: () => void;
+  selection?: { checked: boolean; toggle: () => void };
 }) {
   const badgeID = useId();
   const target = useRef<HTMLButtonElement>(null);
@@ -51,6 +53,8 @@ export function ProjectCard({
   const sourceBytes = hasSizes
     ? sources.reduce((sum, source) => sum + source.bytes!, 0)
     : bytes;
+  const activate = selection?.toggle ?? open;
+  const selectLabel = uiText("Select {0}", { 0: p.title });
 
   useEffect(() => {
     const el = target.current;
@@ -120,12 +124,16 @@ export function ProjectCard({
   }, [visible, hasSizes, sources]);
 
   return (
-    <article className="project-card">
+    <article
+      className="project-card"
+      data-selected={selection?.checked || undefined}
+    >
       <button
         ref={target}
         className="project-preview"
-        onClick={open}
-        aria-label={uiText("Open {0}", { 0: p.title })}
+        onClick={activate}
+        aria-label={selection ? selectLabel : uiText("Open {0}", { 0: p.title })}
+        aria-pressed={selection?.checked}
         aria-describedby={p.isNew ? badgeID : undefined}
       >
         {!frameReady && <Film size={38} aria-hidden="true" />}
@@ -168,7 +176,8 @@ export function ProjectCard({
           <button
             className="project-card-title"
             aria-describedby={p.isNew ? badgeID : undefined}
-            onClick={open}
+            onClick={activate}
+            aria-pressed={selection?.checked}
           >
             {p.title}
           </button>
@@ -179,16 +188,27 @@ export function ProjectCard({
             · {new Date(p.updatedAt).toLocaleDateString()}
           </small>
         </div>
-        <div className="project-card-actions">
-          {rename && (
-            <IconButton label={"Rename " + p.title} onClick={rename}>
-              <Pencil size={15} />
+        {selection ? (
+          <label className="project-card-select">
+            <input
+              type="checkbox"
+              aria-label={selectLabel}
+              checked={selection.checked}
+              onChange={selection.toggle}
+            />
+          </label>
+        ) : (
+          <div className="project-card-actions">
+            {rename && (
+              <IconButton label={"Rename " + p.title} onClick={rename}>
+                <Pencil size={15} />
+              </IconButton>
+            )}
+            <IconButton label={"Delete " + p.title} onClick={remove}>
+              <Trash2 size={15} />
             </IconButton>
-          )}
-          <IconButton label={"Delete " + p.title} onClick={remove}>
-            <Trash2 size={15} />
-          </IconButton>
-        </div>
+          </div>
+        )}
       </div>
     </article>
   );

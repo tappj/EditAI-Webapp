@@ -168,7 +168,7 @@ await writeFile(
   JSON.stringify(
     {
       name: "editai-desktop",
-      version: "1.0.1",
+      version: "1.0.2",
       type: "module",
       main: "main.mjs",
       description: "EditAI local video editing studio",

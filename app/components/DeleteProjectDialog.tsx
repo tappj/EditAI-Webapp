@@ -3,17 +3,18 @@ import { useEffect, useRef, useState } from "react";
 import { t as uiText } from "@/lib/editor/i18n";
 
 export function DeleteProjectDialog({
-  title,
+  titles,
   onClose,
   onDelete,
 }: {
-  title: string;
+  titles: string[];
   onClose: () => void;
   onDelete: () => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const multiple = titles.length > 1;
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -39,14 +40,18 @@ export function DeleteProjectDialog({
         }
       }}
     >
-      <h2 id="delete-project-title">{uiText("Delete this edit?")}</h2>
+      <h2 id="delete-project-title">
+        {uiText(multiple ? "Delete selected edits?" : "Delete this edit?")}
+      </h2>
       <p>
-        {uiText("Delete “{0}”? This removes the project from your library.", {
-          0: title,
-        })}
+        {multiple
+          ? uiText("This removes {0} edits from your library.", { 0: titles.length })
+          : uiText("Delete “{0}”? This removes the project from your library.", {
+              0: titles[0],
+            })}
       </p>
       {error && <p role="alert">{uiText(error)}</p>}
-      <div className="delete-project-actions">
+      <div className="confirmation-actions">
         <button
           className="button secondary"
           autoFocus

@@ -162,9 +162,8 @@ export const listProjects = async (owner = scope): Promise<Project[]> =>
   ((await (await db()).getAll("projects")) as (Project & { _owner?: string })[])
     .filter((p) => p._owner === owner)
     .sort((a, b) => b.updatedAt - a.updatedAt);
-export const deleteProject = async (id: string) => {
-  const owner = scope,
-    d = await db(),
+export const deleteProject = async (id: string, owner = scope) => {
+  const d = await db(),
     p = await d.get("projects", id);
   if (p?._owner !== owner) return;
   await d.delete("projects", id);

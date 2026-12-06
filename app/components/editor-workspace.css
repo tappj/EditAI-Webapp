@@ -199,30 +199,23 @@
   border-radius: 8px;
   background: var(--canvas);
 }
-.library-reuse-panel select {
-  min-width: 0;
-  width: 100%;
-  font-size: 12px;
-}
 .library-reuse-panel p {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
 }
-.library-reuse-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
+.is-editor .source-grid .reuse-card {
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  border-radius: 8px;
 }
-.library-reuse-item > span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.reuse-card:hover .source-preview {
+  outline: 1px solid var(--control);
 }
-.library-reuse-item > button {
-  flex: none;
+.reuse-card:focus-visible {
+  outline: 2px solid var(--control);
+  outline-offset: 4px;
 }
 .source-grid {
   display: grid;
@@ -2052,6 +2045,22 @@
   border-color: var(--accent, #598fd9);
   background: var(--canvas);
 }
+.animation-sample-stage {
+  display: block;
+  min-height: 23px;
+}
+.animation-sample.animation-wordByWord,
+.animation-sample.animation-wordHighlight {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.animation-wordByWord > span,
+.animation-wordHighlight > span {
+  display: inline-block;
+}
 .animation-sample {
   display: inline-block;
   font-weight: 700;
@@ -2687,6 +2696,17 @@
   animation-direction: reverse;
 }
 
+.word-highlight-controls > div,
+.word-highlight-controls > label {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+.word-highlight-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .text-appearance-group {
   min-width: 0;
   border: 0;
@@ -3081,20 +3101,20 @@ html.preview-rotating * {
   overflow-wrap: anywhere;
   font-size: 14px;
 }
-.delete-project-actions {
+.confirmation-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-top: 8px;
 }
-.delete-project-actions .button {
+.confirmation-actions .button {
   min-height: 52px;
   padding: 14px 20px;
   border-radius: 12px;
   font-size: 15px;
   line-height: 1.4;
 }
-.delete-project-actions .delete-account-confirm { color: var(--bg); }
+.confirmation-actions .delete-account-confirm { color: var(--bg); }
 
 .preview-text-hit, .preview-selection .preview-move {
   touch-action: none;

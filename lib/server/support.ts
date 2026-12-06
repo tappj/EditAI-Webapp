@@ -50,6 +50,25 @@ export function validReplyEmail(email: string) {
   );
 }
 
+/** Check an iOS user against the app's Supabase Auth project before mail delivery. */
+export async function iosSupportUser(headers: Headers, verify: typeof fetch = fetch) {
+  const bearer = headers.get("authorization") || "";
+  const apiKey = headers.get("x-editai-ios-key") || "";
+  if (!/^Bearer [A-Za-z0-9_.-]{50,4096}$/.test(bearer) || !/^[A-Za-z0-9_.-]{20,512}$/.test(apiKey))
+    throw new ApiError(401, "Sign in to contact support.");
+  const auth = await verify("https://xgkchysgwhuyxghocrga.supabase.co/auth/v1/user", {
+    headers: { authorization: bearer, apikey: apiKey },
+    signal: AbortSignal.timeout(8000),
+    redirect: "error",
+  }).catch(() => null);
+  if (!auth || auth.status >= 500)
+    throw new ApiError(503, "Sign-in verification is temporarily unavailable.");
+  const user = auth.ok ? await auth.json().catch(() => null) as { id?: string } | null : null;
+  if (typeof user?.id !== "string" || !/^[a-f0-9-]{36}$/i.test(user.id))
+    throw new ApiError(401, "Sign in again to send screenshots.");
+  return user.id;
+}
+
 /** Called only after authentication/rate limits. Never accept a recipient from the client. */
 export async function sendSupport(
   config: { RESEND_API_KEY?: string; SUPPORT_FROM_EMAIL?: string },

@@ -1,5 +1,5 @@
+"use client";
 import { t as uiText } from "@/lib/editor/i18n";
-("use client");
 import { useEffect, useRef, type ReactNode } from "react";
 import {
   MEDIA_ANIMATIONS,
@@ -20,16 +20,42 @@ function MotionSample({
   media: boolean;
   children: ReactNode;
 }) {
+  const stage = useRef<HTMLSpanElement>(null);
   const sample = useRef<HTMLSpanElement>(null);
+  const wordAnimation = animation === "wordByWord" || animation === "wordHighlight";
   useEffect(() => {
     const element = sample.current;
-    if (!element || animation === "none") return;
+    if (!element || !stage.current || animation === "none") return;
     const preference = matchMedia("(prefers-reduced-motion: reduce)");
     let visible = false;
-    let playing: globalThis.Animation | undefined;
+    let playing: globalThis.Animation[] = [];
     const replay = () => {
-      playing?.cancel();
+      playing.forEach((item) => item.cancel());
+      playing = [];
       if (!visible || preference.matches) return;
+      if (wordAnimation) {
+        const words = element.querySelectorAll<HTMLElement>("span");
+        playing = [...words].map((word, index) => {
+          const start = 0.08 + index * 0.23;
+          if (animation === "wordByWord") return word.animate([
+            { opacity: 0, transform: "scale(.85)", offset: 0 },
+            { opacity: 0, transform: "scale(.85)", offset: start - 0.001 },
+            { opacity: 1, transform: "scale(.85)", offset: start },
+            { opacity: 1, transform: "scale(1.08)", offset: start + 0.04 },
+            { opacity: 1, transform: "scale(1)", offset: start + 0.09 },
+            { opacity: 1, transform: "scale(1)", offset: 1 },
+          ], { duration: 1550, iterations: Infinity });
+          return word.animate([
+            { color: "inherit", offset: 0 },
+            { color: "inherit", offset: start - 0.001 },
+            { color: "#ffe066", offset: start },
+            { color: "#ffe066", offset: index === words.length - 1 ? 1 : start + 0.229 },
+            { color: index === words.length - 1 ? "#ffe066" : "inherit", offset: index === words.length - 1 ? 1 : start + 0.23 },
+            { color: index === words.length - 1 ? "#ffe066" : "inherit", offset: 1 },
+          ], { duration: 1550, iterations: Infinity });
+        });
+        return;
+      }
       const length = Math.max(1, duration * 4);
       const frames = Array.from({ length: 25 }, (_, index) => {
         const t = (duration * index) / 24;
@@ -51,31 +77,29 @@ function MotionSample({
           clipPath: `inset(0 ${(1 - motion.visibleCharacters / 4) * 100}% 0 0)`,
         };
       });
-      playing = element.animate(
+      playing = [element.animate(
         [...frames, { ...frames[frames.length - 1], offset: 1 }],
         { duration: (duration + 0.7) * 1000, iterations: Infinity },
-      );
+      )];
     };
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
       replay();
     });
-    observer.observe(element);
+    // Observe the stationary card. A sliding sample leaves the crop every loop.
+    observer.observe(stage.current);
     preference.addEventListener("change", replay);
     return () => {
       observer.disconnect();
       preference.removeEventListener("change", replay);
-      playing?.cancel();
+      playing.forEach((item) => item.cancel());
     };
-  }, [animation, outgoing, duration, media]);
+  }, [animation, outgoing, duration, media, wordAnimation]);
   return (
-    <span
-      ref={sample}
-      className={`animation-sample animation-${animation}`}
-      style={{ animation: "none" }}
-      aria-hidden="true"
-    >
-      {children}
+    <span className="animation-sample-stage" ref={stage} aria-hidden="true">
+      <span ref={sample} className={`animation-sample animation-${animation}`} style={{ animation: "none" }}>
+        {wordAnimation ? ["One", "two", "three"].map((word) => <span key={word}>{uiText(word)}</span>) : children}
+      </span>
     </span>
   );
 }
@@ -102,12 +126,16 @@ export function AnimationPicker({
     >
       <legend>{uiText(label)}</legend>
       <div>
-        {(media ? MEDIA_ANIMATIONS : TEXT_ANIMATIONS).map((animation) => (
+        {(media ? MEDIA_ANIMATIONS : TEXT_ANIMATIONS)
+          .filter((animation) => !outgoing || (animation !== "wordByWord" && animation !== "wordHighlight"))
+          .map((animation) => (
           <button
             key={animation}
             type="button"
             aria-label={`${label}: ${animation}`}
             aria-pressed={animation === value}
+            title={!outgoing && animation === "slideLeft" ? uiText("Enters from the right")
+              : !outgoing && animation === "slideRight" ? uiText("Enters from the left") : undefined}
             onClick={() => onChange(animation)}
           >
             <MotionSample

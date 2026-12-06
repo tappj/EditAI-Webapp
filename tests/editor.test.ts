@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reusableSources, reuseSource } from "../lib/editor/library.ts";
+import { reusableMedia, reusableSources, reuseSource } from "../lib/editor/library.ts";
 import { placeSource } from "../lib/editor/placement.ts";
 import {
   newDocument,
@@ -37,23 +37,44 @@ function fixture() {
   ];
   return d;
 }
-test("reuse recognizes legacy overlay media and keeps original speech state project-local", () => {
+test("reuse requires known overlay provenance and keeps original speech state project-local", () => {
   const donor = fixture();
   const overlay = { ...donor.sources[0], id: crypto.randomUUID(), transcribed: true };
   donor.sources.push(overlay);
   placeSource(donor, 1, { track: "overlays", time: 1 });
   placeSource(donor, 0, { track: "audio", time: 1 });
+  assert.deepEqual(reusableSources(donor, "overlay"), []);
+  const eligible = { ...overlay, libraryRole: "overlay" as const };
+  donor.sources[1] = eligible;
   assert.deepEqual(reusableSources(donor, "overlay").map(({ id }) => id), [overlay.id]);
   assert.deepEqual(reusableSources(donor, "audio"), []);
+  placeSource(donor, 1, { track: "audio", time: 1 });
+  assert.deepEqual(reusableSources(donor, "audio"), [eligible]);
 
   const destination = fixture();
-  const next = reuseSource(destination, overlay, "overlay");
+  const next = reuseSource(destination, eligible, "overlay");
   assert.equal(next.sources.at(-1)?.id, overlay.id);
   assert.equal(next.sources.at(-1)?.transcribed, undefined);
   assert.deepEqual(next.words, destination.words);
   assert.deepEqual(next.segments, destination.segments);
   assert.deepEqual(next.overlays, []);
-  assert.equal(reuseSource(next, overlay, "overlay"), next);
+  assert.equal(reuseSource(next, eligible, "overlay"), next);
+});
+test("reuse combines all other edits and excludes original and duplicate bytes", async () => {
+  const a = fixture(), b = fixture(), destination = fixture();
+  const tagged = (id: string, bytes: number) => ({ ...a.sources[0], id, bytes, libraryRole: "overlay" as const });
+  a.sources[0] = { ...a.sources[0], id: "primary", bytes: 100 };
+  destination.sources[0] = { ...destination.sources[0], id: "in-use", bytes: 120 };
+  a.sources.push(tagged("original-renamed", 100), tagged("first-overlay", 110), tagged("already-imported", 120));
+  b.sources[0] = { ...b.sources[0], id: "other-primary", bytes: 160 };
+  b.sources.push(tagged("renamed-overlay-copy", 110), tagged("different-same-size", 110), tagged("unique", 130));
+  b.sources.push({ ...tagged("former-main", 150), primaryFootage: true });
+  const digest = new Map([["primary","one"],["original-renamed","one"],["first-overlay","two"],
+    ["renamed-overlay-copy","two"],["different-same-size","three"],["in-use","four"],["already-imported","four"]]);
+  const projects = [a,b].map((document, index) => ({ id: String(index), document, title: String(index), updatedAt: index }));
+  const items = await reusableMedia(projects, destination.sources, "target", "overlay",
+    async (source) => ({ bytes: source.bytes!, digest: digest.get(source.id) ?? source.id }));
+  assert.deepEqual(items.map(({ id }) => id), ["first-overlay", "different-same-size", "unique"]);
 });
 test("automatic cut plans distinguish an empty cut list from an unreadable or unsafe result", () => {
   const d = fixture();

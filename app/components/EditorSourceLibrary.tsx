@@ -1,7 +1,7 @@
 "use client";
 import { t as uiText } from "@/lib/editor/i18n";
 
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AudioLines,
   Film,
@@ -12,8 +12,9 @@ import {
   Trash2,
   FolderOpen,
 } from "lucide-react";
-import type { Document, Project } from "@/lib/editor/model";
-import { reusableSources, sourceIsUsed, type ReusableMediaRole } from "@/lib/editor/library";
+import type { Document, Project, Source } from "@/lib/editor/model";
+import { reusableMedia, sourceIsUsed, type ReusableMediaRole } from "@/lib/editor/library";
+import { mediaURL, type MediaResource } from "@/lib/editor/desktop";
 import { Button } from "./ui";
 import { ClipFrames } from "./ClipFrames";
 function fileSize(bytes?: number) {
@@ -22,6 +23,86 @@ function fileSize(bytes?: number) {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
   return bytes >= 1000 ? `${(bytes / 1000).toFixed(1)} KB` : `${bytes} B`;
 }
+function SourcePreview({ source, url, children }: { source: Source; url?: string; children?: ReactNode }) {
+  const { kind, duration, width, height } = source;
+  const ratio = kind === "audio" ? 1 : Math.max(0.65, Math.min(1.6, (width || 1) / (height || 1)));
+  return (
+    <div className={`source-preview ${kind}`} style={{ aspectRatio: ratio }}>
+      {children}
+      {kind === "audio" ? <AudioLines size={34} /> :
+        <ClipFrames library url={url} start={0} end={duration} image={kind === "image"} />}
+      <span className="source-kind" aria-hidden="true">
+        {kind === "audio" ? <AudioLines size={12} /> :
+          kind === "image" ? <ImageIcon size={12} /> : <Film size={12} />}
+      </span>
+      <span className="source-duration">
+        {Math.floor(duration / 60)}:{Math.floor(duration % 60).toString().padStart(2, "0")}
+      </span>
+    </div>
+  );
+}
+
+type LoadReusable = (source: Source, signal: AbortSignal) => Promise<MediaResource>;
+
+function ReusableCard({ source, load, disabled, onSelect }: {
+  source: Source;
+  load: LoadReusable;
+  disabled: boolean;
+  onSelect: () => void;
+}) {
+  const card = useRef<HTMLButtonElement>(null);
+  const [url, setURL] = useState<string>();
+  useEffect(() => {
+    if (!card.current || source.kind === "audio") return;
+    const controller = new AbortController();
+    let address: string | undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      void load(source, controller.signal).then((media) => {
+        if (controller.signal.aborted) return;
+        address = mediaURL(media);
+        setURL(address);
+      }).catch(() => {});
+    }, { rootMargin: "80px" });
+    observer.observe(card.current);
+    return () => {
+      controller.abort();
+      observer.disconnect();
+      if (address?.startsWith("blob:")) URL.revokeObjectURL(address);
+    };
+  }, [load, source]);
+  return (
+    <button ref={card} className="source-item source-card reuse-card" type="button"
+      aria-label={uiText("Select {0} to import", { 0: source.name })}
+      disabled={disabled} onClick={onSelect}>
+      <SourcePreview source={source} url={url} />
+      <strong title={source.name}>{source.name}</strong>
+      <small>{fileSize(source.bytes)}</small>
+    </button>
+  );
+}
+
+function ReuseConfirmation({ source, onCancel, onImport }: {
+  source: Source;
+  onCancel: () => void;
+  onImport: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return (
+    <dialog ref={dialog} className="modal delete-project-dialog" aria-labelledby="reuse-media-title"
+      onCancel={(event) => { event.preventDefault(); onCancel(); }}>
+      <h2 id="reuse-media-title">{uiText("Import media?")}</h2>
+      <p>{uiText("Add “{0}” to this edit’s media library?", { 0: source.name })}</p>
+      <div className="delete-project-actions">
+        <button type="button" className="button secondary" autoFocus onClick={onCancel}>{uiText("Cancel")}</button>
+        <button type="button" className="button primary" onClick={onImport}>{uiText("Import")}</button>
+      </div>
+    </dialog>
+  );
+}
+
 export function EditorSourceLibrary({
   doc,
   urls,
@@ -32,6 +113,8 @@ export function EditorSourceLibrary({
   projects,
   projectId,
   onReuse,
+  loadReusableMedia,
+  identifyReusableMedia,
 }: {
   doc: Document;
   urls: Record<string, string>;
@@ -41,22 +124,31 @@ export function EditorSourceLibrary({
   removing?: boolean;
   projects: Project[];
   projectId: string;
-  onReuse: (projectId: string, sourceId: string, role: ReusableMediaRole) => void;
+  loadReusableMedia: LoadReusable;
+  identifyReusableMedia: (source: Source, signal: AbortSignal) => Promise<{ bytes: number; digest: string } | null>;
+  onReuse: (sourceId: string, role: ReusableMediaRole) => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [browsing, setBrowsing] = useState(false);
-  const [fromEdit, setFromEdit] = useState("");
+  const [selection, setSelection] = useState<Source>();
+  const sourceList = doc.sources;
+  const [catalog, setCatalog] = useState<{ sources: Source[]; projects: Project[]; items: Source[]; failed?: boolean }>();
   const role = mode === "all" ? undefined : mode;
-  const olderEdits = useMemo(() => browsing && role
-    ? projects.filter((project) => project.id !== projectId).map((project) => ({
-      id: project.id,
-      title: project.title,
-      sources: reusableSources(project.document, role),
-    })).filter((project) => project.sources.length)
-    : [], [browsing, role, projects, projectId]);
-  const matchingSources = olderEdits.find(({ id }) => id === fromEdit)?.sources
-    .filter((source) => filter === "all" || source.kind === filter);
+  useEffect(() => {
+    if (!browsing || !role) return;
+    const controller = new AbortController();
+    void reusableMedia(projects, sourceList, projectId, role,
+      (source) => identifyReusableMedia(source, controller.signal)).then((items) => {
+        if (!controller.signal.aborted) setCatalog({ sources: sourceList, projects, items });
+      }).catch(() => {
+        if (!controller.signal.aborted) setCatalog({ sources: sourceList, projects, items: [], failed: true });
+      });
+    return () => controller.abort();
+  }, [browsing, role, projects, projectId, sourceList, identifyReusableMedia]);
+  const loading = browsing && (catalog?.sources !== sourceList || catalog?.projects !== projects);
+  const matchingSources = (loading ? [] : catalog?.items ?? []).filter((source) =>
+    (filter === "all" || source.kind === filter) && source.name.toLowerCase().includes(query.trim().toLowerCase()));
   const sources = doc.sources
     .map((source, index) => ({ source, index }))
     .filter(({ source, index }) => {
@@ -132,29 +224,16 @@ export function EditorSourceLibrary({
           </button>
           {browsing && (
             <div className="library-reuse-panel">
-              {olderEdits.length ? (
-                <>
-                  <select aria-label={uiText("Choose an edit")} value={fromEdit}
-                    onChange={(event) => setFromEdit(event.target.value)}>
-                    <option value="">{uiText("Choose an edit")}</option>
-                    {olderEdits.map((edit) => <option key={edit.id} value={edit.id}>{edit.title}</option>)}
-                  </select>
-                  {matchingSources?.length === 0 && <p>{uiText("No matching media.")}</p>}
-                  {matchingSources?.map((source) => {
-                    const added = doc.sources.some(({ id }) => id === source.id);
-                    return (
-                      <div className="library-reuse-item" key={source.id}>
-                        <span title={source.name}>{source.name}</span>
-                        <button className="text-button" type="button" disabled={added || removing}
-                          aria-label={added ? uiText("Already in this edit") : uiText("Reuse {0}", { 0: source.name })}
-                          onClick={() => onReuse(fromEdit, source.id, role)}>
-                          {added ? uiText("Added") : uiText("Reuse")}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </>
-              ) : <p>{uiText("No reusable media in your other edits yet.")}</p>}
+              {loading ? <p role="status">{uiText("Loading media…")}</p> :
+                catalog?.failed ? <p role="alert">{uiText("Couldn’t load saved media.")}</p> :
+                matchingSources.length ? (
+                  <div className="source-grid">
+                    {matchingSources.map((source) => <ReusableCard key={source.id} source={source}
+                      load={loadReusableMedia} disabled={!!removing} onSelect={() => setSelection(source)} />)}
+                  </div>
+                ) : <p>{catalog?.items.length
+                  ? uiText("No matching media.")
+                  : uiText("No reusable media in your other edits yet.")}</p>}
             </div>
           )}
         </div>
@@ -162,10 +241,6 @@ export function EditorSourceLibrary({
       <div className="source-grid">
         {sources.map(({ source: s, index }) => {
           const used = sourceIsUsed(doc, index);
-          const ratio =
-            s.kind === "audio"
-              ? 1
-              : Math.max(0.65, Math.min(1.6, (s.width || 1) / (s.height || 1)));
           return (
             <div
               className="source-item source-card"
@@ -184,10 +259,7 @@ export function EditorSourceLibrary({
                 );
               }}
             >
-              <div
-                className={`source-preview ${s.kind}`}
-                style={{ aspectRatio: ratio }}
-              >
+              <SourcePreview source={s} url={urls[s.id]}>
                 <button
                   className="source-remove"
                   aria-label={"Delete media " + s.name}
@@ -201,39 +273,20 @@ export function EditorSourceLibrary({
                 >
                   <Trash2 size={13} />
                 </button>
-                {s.kind !== "audio" ? (
-                  <ClipFrames
-                    library
-                    url={urls[s.id]}
-                    start={0}
-                    end={s.duration}
-                    image={s.kind === "image"}
-                  />
-                ) : (
-                  <AudioLines size={34} />
-                )}
-                <span className="source-kind">
-                  {s.kind === "audio" ? (
-                    <AudioLines size={12} />
-                  ) : s.kind === "image" ? (
-                    <ImageIcon size={12} />
-                  ) : (
-                    <Film size={12} />
-                  )}
-                </span>
-                <span className="source-duration">
-                  {Math.floor(s.duration / 60)}:
-                  {Math.floor(s.duration % 60)
-                    .toString()
-                    .padStart(2, "0")}
-                </span>
-              </div>
+              </SourcePreview>
               <strong title={s.name}>{s.name}</strong>
               <small>{fileSize(s.bytes)}</small>
             </div>
           );
         })}
       </div>
+      {selection && role && (
+        <ReuseConfirmation source={selection} onCancel={() => setSelection(undefined)}
+          onImport={() => {
+            setSelection(undefined);
+            onReuse(selection.id, role);
+          }} />
+      )}
       {!sources.length && (
         <div className="library-empty">
           <Film size={26} />

@@ -14,3 +14,8 @@ test("assistant bubbles keep a brief first sentence and cap long technical repli
     "Removed all automatic speech captions",
   );
 });
+
+test("Eva's complete multiple-choice question stays visible", () => {
+  const clarification = "Which part should I match?\nA) Captions and placement\nB) Cutting and B-roll\nC) Both";
+  assert.equal(briefChatMessage(clarification), clarification);
+});

@@ -1,5 +1,6 @@
 import { NO_AUDIO } from "./transcript.ts";
 import { textLayout } from "./text-layout.ts";
+import { DEFAULT_WORD_HIGHLIGHT, textWordAt, textWords, textWordStarts } from "./text-motion.ts";
 import { audioEnvelope, motionAt, cameraZoomAt } from "./motion";
 import { desktop, isNative, type MediaResource } from "./desktop";
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
@@ -268,8 +269,9 @@ export function canvasSize(doc: Document, longest = 1280) {
     height: Math.round((ratio >= 1 ? longest / ratio : longest) / 2) * 2,
   };
 }
-function drawText(
+export function drawText(
   ctx: CanvasRenderingContext2D,
+  doc: Document,
   t: TextLayer,
   time: number,
   w: number,
@@ -278,74 +280,75 @@ function drawText(
   end: number,
 ) {
   ctx.save();
-  const text = t.text || "Text";
-  const glyphs = (value: string) =>
-    Array.from(textSegmenter.segment(value), (part) => part.segment);
+  const elapsed = time - start, duration = end - start;
+  const glyphs = (value: string) => Array.from(textSegmenter.segment(value), (part) => part.segment);
   const motion = motionAt(
-    {
-      animationIn: t.animation,
-      animationOut: t.animationOut,
-      animationDuration: t.animationDuration,
-    },
-    time - start,
-    end - start,
-    glyphs(text).length,
+    { animationIn: t.animation, animationOut: t.animationOut, animationDuration: t.animationDuration },
+    elapsed, duration, glyphs(t.text || "Text").length,
   );
+  const reveal = t.animation === "wordByWord", highlight = t.animation === "wordHighlight";
+  const starts = reveal || highlight ? textWordStarts(doc, t, duration) : [];
+  const wordMotion = starts.length > 1;
+  const active = wordMotion ? textWordAt(starts, elapsed, duration, t.animationDuration) : null;
   ctx.globalAlpha = (t.opacity ?? 1) * motion.opacity;
   ctx.translate((t.x + motion.offsetX) * w, (t.y + motion.offsetY) * h);
   ctx.scale(motion.scale, motion.scale);
   if (motion.blur) ctx.filter = `blur(${(motion.blur * w) / 1080}px)`;
-  const { size, contentWidth, lines, fit } = textLayout(ctx, t, w, h);
-  ctx.textAlign = t.alignment || "center";
+  const { size, contentWidth, lines, lineHeight, fit } = textLayout(ctx, t, w, h);
+  ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.scale(fit, fit);
-  let remaining = motion.visibleCharacters;
-  lines.forEach((line, i) => {
-    const y =
-      (i - (lines.length - 1) / 2) * size * (1.2 + (t.lineSpacing ?? 0));
-    const measuredWidth = ctx.measureText(line).width,
-      mw = measuredWidth,
-      x =
-        t.alignment === "left"
-          ? -contentWidth / 2
-          : t.alignment === "right"
-            ? contentWidth / 2
-            : 0,
-      left =
-        t.alignment === "left"
-          ? x
-          : t.alignment === "right"
-            ? x - mw
-            : x - mw / 2,
-      padding = (t.backgroundPadding ?? 0.012) * w;
-    if (t.background !== "transparent") {
-      ctx.save();
-      ctx.globalAlpha *= t.backgroundOpacity ?? 1;
-      ctx.fillStyle = t.background;
-      ctx.beginPath();
-      ctx.roundRect(
-        left - padding,
-        y - size * 0.6 - padding / 2,
-        mw + padding * 2,
-        size * 1.2 + padding,
-        (t.backgroundRadius ?? 0) * w,
-      );
-      ctx.fill();
-      ctx.restore();
+
+  const tight = t.backgroundFit === "tight";
+  const padding = (t.backgroundPadding ?? (tight ? 0.006 : 0.012)) * w;
+  const radius = (t.backgroundRadius ?? 0) * w;
+  let remaining = motion.visibleCharacters, wordIndex = 0;
+  const rows = lines.map((line, i) => {
+    const y = (i - (lines.length - 1) / 2) * lineHeight;
+    const width = ctx.measureText(line).width;
+    const x = t.alignment === "left" ? -contentWidth / 2
+      : t.alignment === "right" ? contentWidth / 2 - width : -width / 2;
+    const chars = glyphs(line);
+    let display = chars.slice(0, Math.max(0, remaining)).join("");
+    remaining -= chars.length + 1;
+    const words = wordMotion ? textWords(line).map((word) => ({ ...word, order: wordIndex++ })) : [];
+    if (reveal && wordMotion) {
+      const hidden = words.find(({ order }) => order > active!.index);
+      if (hidden) display = display.slice(0, hidden.index).trimEnd();
     }
-    const characters = glyphs(line);
-    const displayed = characters.slice(0, Math.max(0, remaining)).join("");
-    remaining -= characters.length + 1;
+    return { line, display, x, y, words };
+  });
+
+  function addBox(text: string, x: number, y: number, pad: number, tightInk: boolean, round: number) {
+    if (!text.trim()) return;
+    const m = ctx.measureText(text);
+    const hasInk = tightInk && m.actualBoundingBoxAscent + m.actualBoundingBoxDescent > 0;
+    const left = hasInk ? -m.actualBoundingBoxLeft : 0;
+    const right = hasInk ? m.actualBoundingBoxRight : m.width;
+    const ascent = hasInk ? m.actualBoundingBoxAscent : size * 0.6;
+    const descent = hasInk ? m.actualBoundingBoxDescent : size * 0.6;
+    const width = right - left + pad * 2, height = ascent + descent + pad;
+    if (width > 0 && height > 0)
+      ctx.roundRect(x + left - pad, y - ascent - pad / 2, width, height, Math.min(round, height / 2, width / 2));
+  }
+
+  if (t.background !== "transparent") {
     ctx.save();
-    ctx.translate(left, y);
-    ctx.textAlign = "left";
+    ctx.globalAlpha *= t.backgroundOpacity ?? 1;
+    ctx.fillStyle = t.background;
+    ctx.beginPath();
+    for (const { line, display, x, y } of rows) {
+      addBox(reveal && wordMotion ? display : line, x, y, padding, tight, radius);
+    }
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function paint(text: string, x: number, y: number, color: string) {
+    ctx.save();
     if (t.shadowOpacity) {
-      const c = t.shadowColor || "#000000";
-      ctx.shadowColor =
-        c +
-        Math.round(t.shadowOpacity * 255)
-          .toString(16)
-          .padStart(2, "0");
+      ctx.shadowColor = (t.shadowColor || "#000000") +
+        Math.round(t.shadowOpacity * 255).toString(16).padStart(2, "0");
       ctx.shadowBlur = (t.shadowBlur ?? 0.005) * w;
       ctx.shadowOffsetX = (t.shadowOffset ?? 0.003) * w;
       ctx.shadowOffsetY = (t.shadowOffset ?? 0.003) * w;
@@ -354,12 +357,51 @@ function drawText(
       ctx.strokeStyle = t.outlineColor || "#000000";
       ctx.lineWidth = Math.max(0.5, w * (t.outlineWidth ?? 0.00495));
       ctx.lineJoin = "round";
-      ctx.strokeText(displayed, 0, 0);
+      ctx.strokeText(text, x, y);
     }
-    ctx.fillStyle = t.color;
-    ctx.fillText(displayed, 0, 0);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
     ctx.restore();
-  });
+  }
+
+  for (const { line, display, x, y, words } of rows) {
+    if (!wordMotion) {
+      paint(display, x, y, t.color);
+      continue;
+    }
+    const placed = words.flatMap((word) => {
+      const text = display.slice(word.index, word.index + word.value.length);
+      if (!text) return [];
+      const width = ctx.measureText(text).width;
+      const left = x + ctx.measureText(line.slice(0, word.index)).width;
+      return [{ ...word, text, width, left }];
+    });
+    const emphasized = placed.find(({ order }) => order === active!.index);
+    if (emphasized && highlight && t.wordHighlightBackground && t.wordHighlightBackground !== "transparent") {
+      const { left, width, text } = emphasized;
+      ctx.save();
+      ctx.translate(left + width / 2, y);
+      const scale = t.wordHighlightScale ?? 1;
+      ctx.scale(scale, scale);
+      ctx.fillStyle = t.wordHighlightBackground;
+      ctx.beginPath();
+      addBox(text, -width / 2, 0, Math.min(size * 0.1, padding), true, Math.max(2, size * 0.14));
+      ctx.fill();
+      ctx.restore();
+    }
+    for (const word of placed) {
+      if (word !== emphasized) paint(word.text, word.left, y, t.color);
+    }
+    if (emphasized) {
+      const scale = highlight ? t.wordHighlightScale ?? 1 : active!.scale;
+      const color = highlight ? t.wordHighlightColor ?? DEFAULT_WORD_HIGHLIGHT : t.color;
+      ctx.save();
+      ctx.translate(emphasized.left + emphasized.width / 2, y);
+      ctx.scale(scale, scale);
+      paint(emphasized.text, -emphasized.width / 2, 0, color === "transparent" ? t.color : color);
+      ctx.restore();
+    }
+  }
   ctx.restore();
 }
 
@@ -819,7 +861,7 @@ export class Player {
     for (const t of this.doc.texts) {
       const timing = textTiming(this.doc, t);
       if (this.time >= timing.start && this.time < timing.end)
-        drawText(ctx, t, this.time, w, h, timing.start, timing.end);
+        drawText(ctx, this.doc, t, this.time, w, h, timing.start, timing.end);
     }
   }
   seek(time: number) {

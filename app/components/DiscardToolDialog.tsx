@@ -37,7 +37,7 @@ export function DiscardToolDialog({
         />
         {uiText("Don’t show again")}
       </label>
-      <div className="button-row">
+      <div className="confirmation-actions">
         <button
           className="button secondary"
           autoFocus
@@ -45,7 +45,10 @@ export function DiscardToolDialog({
         >
           {uiText("Stay")}
         </button>
-        <button className="button" onClick={() => onDecision(true, suppress)}>
+        <button
+          className="button delete-account-confirm"
+          onClick={() => onDecision(true, suppress)}
+        >
           {uiText("Leave page")}
         </button>
       </div>

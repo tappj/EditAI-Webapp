@@ -830,5 +830,16 @@
   "Added": "已添加",
   "Reuse": "复用",
   "Reuse {0}": "复用{0}",
-  "No reusable media in your other edits yet.": "其他剪辑中暂无可复用的素材。"
+  "No reusable media in your other edits yet.": "其他剪辑中暂无可复用的素材。",
+  "Select": "选择",
+  "Select {0}": "选择 {0}",
+  "{0} selected": "已选择 {0} 项",
+  "Select all": "全选",
+  "Clear selection": "清除选择",
+  "Delete selected": "删除所选项目",
+  "Delete selected edits?": "删除所选项目？",
+  "This removes {0} edits from your library.": "此操作会从你的作品库中移除 {0} 个项目。",
+  "Download PDF": "下载 PDF",
+  "Video analysis": "视频分析",
+  "Video transcript": "视频转录"
 }

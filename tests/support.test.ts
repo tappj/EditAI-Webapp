@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sendSupport, supportReport } from "../lib/server/support.ts";
+import { iosSupportUser, sendSupport, supportReport } from "../lib/server/support.ts";
 const draft = {
   id: crypto.randomUUID(),
   title: "",
@@ -160,4 +160,20 @@ test("reply addresses reject header injection and reach Resend Reply-To with the
   assert.match(sent.text, /Reply email: reply@example.com/);
   assert.match(sent.text, /Sent from the EditAI website/);
   assert.equal(sent.attachments, undefined);
+});
+
+test("iOS screenshot reports require an authenticated mobile account", async () => {
+  const user = crypto.randomUUID();
+  const headers = new Headers({
+    authorization: "Bearer " + "test".repeat(22),
+    "x-editai-ios-key": "sb_publishable_fixture_key",
+  });
+  assert.equal(await iosSupportUser(headers, async (url, init) => {
+    assert.equal(url, "https://xgkchysgwhuyxghocrga.supabase.co/auth/v1/user");
+    assert.equal(init?.redirect, "error");
+    assert.equal(new Headers(init?.headers).get("authorization"), headers.get("authorization"));
+    return Response.json({ id: user });
+  }), user);
+  await assert.rejects(iosSupportUser(headers, async () => Response.json({ id: user }, { status: 401 })), /Sign in/);
+  await assert.rejects(iosSupportUser(new Headers(), async () => { assert.fail("Invalid credentials reached Auth"); }), /Sign in/);
 });

@@ -4,6 +4,9 @@ import { t as uiText } from "@/lib/editor/i18n";
 import { useState, type ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
 import type { MotionSettings } from "@/lib/editor/motion";
+import type { TextLayer } from "@/lib/editor/model";
+import { DEFAULT_WORD_HIGHLIGHT } from "@/lib/editor/text-motion";
+import { ColorPicker } from "./ColorPicker";
 import { AnimationPicker } from "./AnimationPicker";
 import { IconButton, Range } from "./ui";
 
@@ -12,11 +15,15 @@ export function MotionControls({
   onChange,
   media = false,
   preview,
+  wordStyle,
+  onWordStyleChange,
 }: {
   value: MotionSettings;
   onChange: (patch: MotionSettings) => void;
   media?: boolean;
   preview?: ReactNode;
+  wordStyle?: Pick<TextLayer, "wordHighlightColor" | "wordHighlightBackground" | "wordHighlightScale">;
+  onWordStyleChange?: (patch: NonNullable<typeof wordStyle>) => void;
 }) {
   const [outgoing, setOutgoing] = useState(false);
   const incoming = value.animationIn || "none";
@@ -94,6 +101,40 @@ export function MotionControls({
           onChange(outgoing ? { animationOut: name } : { animationIn: name })
         }
       />
+      {!outgoing && incoming === "wordHighlight" && wordStyle && onWordStyleChange && (
+        <fieldset className="text-appearance-group word-highlight-controls">
+          <legend>{uiText("Active word")}</legend>
+          {([
+            ["wordHighlightColor", "Word color", DEFAULT_WORD_HIGHLIGHT, DEFAULT_WORD_HIGHLIGHT],
+            ["wordHighlightBackground", "Word background", "#245cb2", "transparent"],
+          ] as const).map(([field, label, enabledColor, defaultColor]) => {
+            const color = wordStyle[field] ?? defaultColor;
+            return (
+              <div key={field}>
+                <label>
+                  <input type="checkbox" checked={color !== "transparent"}
+                    onChange={(event) => onWordStyleChange({ [field]: event.target.checked ? enabledColor : "transparent" })} />
+                  {uiText(label)}
+                </label>
+                {color !== "transparent" && (
+                  <ColorPicker label={uiText(label)} value={color}
+                    onChange={(color) => onWordStyleChange({ [field]: color })} />
+                )}
+              </div>
+            );
+          })}
+          <label>
+            <input type="checkbox" checked={(wordStyle.wordHighlightScale ?? 1) > 1}
+              onChange={(event) => onWordStyleChange({ wordHighlightScale: event.target.checked ? 1.12 : 1 })} />
+            {uiText("Enlarge the active word")}
+          </label>
+          {(wordStyle.wordHighlightScale ?? 1) > 1 && (
+            <Range label="Active word size" displayScale={100} unit="%" min={1.02} max={1.24}
+              step={0.01} value={wordStyle.wordHighlightScale!}
+              onChange={(wordHighlightScale) => onWordStyleChange({ wordHighlightScale })} />
+          )}
+        </fieldset>
+      )}
       <Range
         label={
           media

@@ -830,5 +830,16 @@
   "Added": "Ajouté",
   "Reuse": "Réutiliser",
   "Reuse {0}": "Réutiliser {0}",
-  "No reusable media in your other edits yet.": "Aucun média réutilisable dans vos autres montages."
+  "No reusable media in your other edits yet.": "Aucun média réutilisable dans vos autres montages.",
+  "Select": "Sélectionner",
+  "Select {0}": "Sélectionner {0}",
+  "{0} selected": "{0} dans la sélection",
+  "Select all": "Tout sélectionner",
+  "Clear selection": "Effacer la sélection",
+  "Delete selected": "Supprimer la sélection",
+  "Delete selected edits?": "Supprimer les montages sélectionnés ?",
+  "This removes {0} edits from your library.": "Cette action retire {0} montages de votre bibliothèque.",
+  "Download PDF": "Télécharger le PDF",
+  "Video analysis": "Analyse de la vidéo",
+  "Video transcript": "Transcription de la vidéo"
 }

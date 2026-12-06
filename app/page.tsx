@@ -19,6 +19,7 @@ import { AutosaveStatus } from "./components/AutosaveStatus";
 import { referenceCaptionPhrases } from "@/lib/editor/caption-phrases";
 import { firstCutProgress } from "@/lib/editor/job-progress";
 import { briefChatMessage } from "@/lib/editor/chat-display";
+import type { VideoAnalysis } from "@/lib/editor/tool-pdf";
 import {
   normalizeTranscript,
   requireEditorialWordTiming,
@@ -58,6 +59,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  ListChecks,
   LogOut,
   Menu,
   Mic,
@@ -156,6 +158,10 @@ import { FontPreviewPicker } from "./components/FontPreviewPicker";
 import {
   defaultReferenceRequest,
   isTextTemplateRequest,
+  requestsExistingTextStyle,
+  explicitlyNoSpeech,
+  referenceTextMode,
+  isReferenceSpeechWord,
 } from "@/lib/editor/reference-intent";
 import { makeReference, type Reference } from "@/lib/editor/reference";
 import {
@@ -213,7 +219,7 @@ import { PreviewHandles } from "./components/PreviewHandles";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { DeleteAccountDialog } from "./components/DeleteAccountDialog";
 import { SupportDialog } from "./components/SupportDialog";
-import { removeUnusedSource, reusableSources, reuseSource, type ReusableMediaRole } from "@/lib/editor/library";
+import { removeUnusedSource, reusableMedia, reuseSource, type ReusableMediaRole } from "@/lib/editor/library";
 import { EditorSourceLibrary } from "./components/EditorSourceLibrary";
 import { EditorTimeline } from "./components/EditorTimeline";
 import { copyItem, pasteItem, type EditorCopy } from "@/lib/editor/clipboard";
@@ -381,7 +387,8 @@ export default function App({
     [helpOpen, setHelpOpen] = useState(false),
     [supportOpen, setSupportOpen] = useState(false),
     [deleteAccountOpen, setDeleteAccountOpen] = useState(false),
-    [deletingProject, setDeletingProject] = useState<Project | null>(null),
+    [deletingProjects, setDeletingProjects] = useState<Project[]>([]),
+    [selectedEdits, setSelectedEdits] = useState<Set<string> | null>(null),
     [cropping, setCropping] = useState(false),
     [exportOpen, setExportOpen] = useState(false),
     [resolution, setResolution] = useState(0),
@@ -401,7 +408,8 @@ export default function App({
     [darkAppearance, setDarkAppearance] = useState(false),
     [avatarPreset, setAvatarPreset] = useState<AvatarPreset>("editAI"),
     [language, setLanguage] = useState("auto"),
-    [summary, setSummary] = useState<any>(null),
+    [summary, setSummary] = useState<VideoAnalysis | null>(null),
+    [reportDownloading, setReportDownloading] = useState(false),
     [profileName, setProfileName] = useState(""),
     [avatar, setAvatar] = useState<string | null>(null),
     [privacy, setPrivacy] = useState(false),
@@ -510,6 +518,9 @@ export default function App({
     );
   }, []);
   const [projectsOwner, setProjectsOwner] = useState("");
+  const selectedProjects = selectedEdits
+    ? projects.filter(({ id }) => selectedEdits.has(id))
+    : [];
   const languageOwner =
     session?.profile.ownerId || session?.profile.handle || "";
   const [chatLanguageUsage, setChatLanguageUsage] = useState<{
@@ -1157,6 +1168,7 @@ export default function App({
     }
     setProjectsOwner("");
     setProjects([]);
+    setSelectedEdits(null);
     void listProjects()
       .then((p) => {
         if (!cancelled) {
@@ -1541,14 +1553,56 @@ export default function App({
       fail(e);
     }
   }
-  async function reuseLibraryMedia(originId: string, sourceId: string, role: ReusableMediaRole) {
+  const reuseFingerprints = useRef(new Map<string, { bytes: number; digest: string }>());
+  const readReusableMedia = useCallback(async (source: Source, signal: AbortSignal) => {
+    const owner = remoteOwner.current;
+    const local = await loadMedia(source.id);
+    signal.throwIfAborted();
+    if (owner !== remoteOwner.current) throw Error("The current account changed.");
+    if (local) return local;
+    const response = await fetch("/api/assets/" + source.id, { signal });
+    if (!response.ok) throw Error("The saved media is unavailable.");
+    const media = await response.blob();
+    signal.throwIfAborted();
+    if (owner !== remoteOwner.current) throw Error("The current account changed.");
+    return media;
+  }, []);
+
+  const identifyReusableMedia = useCallback(async (source: Source, signal: AbortSignal) => {
+    const key = remoteOwner.current + ":" + source.id;
+    const cache = reuseFingerprints.current;
+    if (cache.has(key)) return cache.get(key)!;
+    try {
+      const media = await readReusableMedia(source, signal);
+      const bytes = await (await mediaBlob(media)).arrayBuffer();
+      signal.throwIfAborted();
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      signal.throwIfAborted();
+      const identity = {
+        bytes: bytes.byteLength,
+        digest: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+      };
+      if (cache.size >= 512) cache.delete(cache.keys().next().value!);
+      cache.set(key, identity);
+      return identity;
+    } catch {
+      signal.throwIfAborted();
+      return null;
+    }
+  }, [readReusableMedia]);
+
+  async function reuseLibraryMedia(sourceId: string, role: ReusableMediaRole) {
     const targetId = projectRef.current?.id;
     const owner = remoteOwner.current;
-    if (!targetId || originId === targetId) return;
+    if (!targetId) return;
     await run("Adding media", async () => {
-      const origin = (await listProjects(owner)).find(({ id }) => id === originId);
-      const source = origin && reusableSources(origin.document, role).find(({ id }) => id === sourceId);
-      if (!source) throw Error("This media is no longer in the saved edit.");
+      const projects = await listProjects(owner);
+      const current = projectRef.current;
+      if (!current || current.id !== targetId || owner !== remoteOwner.current) return;
+      const options = await reusableMedia(projects, current.document.sources, targetId, role,
+        (source) => identifyReusableMedia(source, activeSignal!));
+      const source = options.find(({ id }) => id === sourceId);
+      if (!source) throw Error("This media is no longer available to import.");
       const media = await loadProjectMedia(source);
       activeSignal?.throwIfAborted();
       const latest = projectRef.current;
@@ -1918,6 +1972,7 @@ export default function App({
             throw Error(
               "Choose video files for the main timeline. Add images or audio from inside the editor.",
             );
+          s.primaryFootage = true;
           media.push({ id: s.id, file: f, mime: s.mime });
           d.sources.push(s);
           d.segments.push(newSegment(i, s.duration));
@@ -2396,6 +2451,8 @@ export default function App({
         } else if (track === "audio") {
           if (source.kind === "image") throw Error("Choose playable audio or a video for an audio track.");
           source.libraryRole = "audio";
+        } else {
+          source.primaryFootage = true;
         }
         await saveMedia(source.id, f, source.mime);
         activeSignal?.throwIfAborted();
@@ -2584,10 +2641,10 @@ export default function App({
   async function ensureWords(
     d: Document,
     contextProject: Project | null = projectRef.current,
-    allowNoSpeech = false,
+    allowNoSpeech: boolean | "reference" = false,
     background = false,
   ) {
-    const grant = allowNoSpeech ? contextProject?.firstCutTask?.batchGrant : undefined;
+    const grant = allowNoSpeech === true ? contextProject?.firstCutTask?.batchGrant : undefined;
     const pendingVideos = d.sources.filter((source) => source.kind === "video" && !source.transcribed);
     if (pendingVideos.some((source) => source.duration > 900))
       throw Error("AI features support videos up to 15 minutes per source. Trim or split the original first.");
@@ -2705,7 +2762,10 @@ export default function App({
         offset = 0,
         length = s.duration,
       ) => {
-        const recognized = normalizeTranscript(reply, length);
+        const source = allowNoSpeech === "reference" && typeof reply.text === "string" &&
+          !isReferenceSpeechWord(reply.text) ? { ...reply, text: "" } : reply;
+        const recognized = normalizeTranscript(source, length).filter((word) =>
+          allowNoSpeech !== "reference" || isReferenceSpeechWord(word.text));
         requireEditorialWordTiming(recognized);
         return recognized.map((word) => ({
           ...word,
@@ -2723,7 +2783,7 @@ export default function App({
         if (!contextProject) return;
         await saveTranscriptCheckpoint();
       };
-      const automaticCut = allowNoSpeech &&
+      const automaticCut = allowNoSpeech === true &&
         contextProject?.firstCutTask?.status === "pending" &&
         contextProject.firstCutTask.autoCut !== false;
       const transcribeSections = async (alignmentJob?: string) => {
@@ -3118,28 +3178,36 @@ export default function App({
           // Reference pacing needs source words before planning cuts; reuse cached
           // jobs/transcripts. Silent target footage can still receive a visual match.
           let context = doc;
-          const referenceTextTemplate =
-            !!reference && isTextTemplateRequest(requestPrompt);
-          if (
-            reference &&
-            !referenceTextTemplate &&
-            doc.sources.some((s) => s.kind !== "image" && !s.transcribed)
-          ) {
-            try {
-              context = await ensureWords(doc);
-            } catch (e) {
-              if ((e as Error).message !== NO_AUDIO) throw e;
-            }
+          const hasManualText = doc.texts.some((layer) => !isCaptionLayer(layer) && layer.text.trim());
+          const knownTextOnly = isTextTemplateRequest(requestPrompt) ||
+            (hasManualText && requestsExistingTextStyle(requestPrompt)) || explicitlyNoSpeech(requestPrompt);
+          if (reference && !knownTextOnly &&
+              doc.segments.some(({ sourceIndex }) => {
+                const source = doc.sources[sourceIndex];
+                return source.kind === "video" && !source.transcribed;
+              })) {
+            context = await ensureWords(doc, initiatingProject, "reference");
           }
+          const hasSpeech = !explicitlyNoSpeech(requestPrompt) && context.words.some((word) => {
+            if (!isReferenceSpeechWord(word.text) || isNonSpeechMarker(word.text)) return false;
+            const midpoint = (word.start + word.end) / 2;
+            return context.segments.some((segment) => segment.sourceIndex === word.clip &&
+              midpoint >= segment.start && midpoint < segment.end);
+          });
+          const textMode = reference && referenceTextMode(requestPrompt, hasSpeech, hasManualText);
+          const referenceTextTemplate = textMode === "template";
           if (referenceTextTemplate) setBusy("Matching reference text layout");
+          else if (textMode === "restyle") setBusy("Matching your text to the reference");
           else if (reference) setBusy("Matching reference text and pacing");
           const payload = {
             mode: "chat",
             captionPhrasesV1: true,
             referenceLayoutV1: true,
             referenceTextMotionV1: true,
+            wordTextEffectsV1: true,
             referenceBoxesV1: true,
             referenceTextTemplate,
+            referenceTextMode: textMode || undefined,
             prompt: requestPrompt,
             responseLanguage: replyLanguage,
             messages: messages.slice(-10).map((entry) => ({
@@ -3148,6 +3216,7 @@ export default function App({
             })),
             document: {
               ...context,
+              words: textMode ? [] : context.words,
               speechRegions: undefined,
               segments: context.segments.map((s) => ({
                 ...s,
@@ -3205,6 +3274,10 @@ export default function App({
               !Array.isArray(reply.operations) ||
               reply.operations.some((op: unknown) => !op || typeof op !== "object"))
             throw Error("Eva’s reply could not be read. Send your message again.");
+          if (textMode && (reply.generateCaptions || reply.captionFormat ||
+            reply.captionStyleCycle?.length || reply.captionPhrases?.length)) {
+            throw Error("Eva couldn’t match the reference text in this reply. Try sending the reference again.");
+          }
           let d = context;
           const styleCycle = reference ? reply.captionStyleCycle : undefined;
           const usesStyleCycle = styleCycle?.length > 0;
@@ -3326,6 +3399,37 @@ export default function App({
     a.click();
     setTimeout(() => URL.revokeObjectURL(u), 30000);
   }
+  async function downloadToolReport() {
+    if (reportDownloading || !project) return;
+    const { sources, words } = project.document;
+    const result =
+      screen === "analysis" && summary
+        ? { kind: "analysis" as const, analysis: summary }
+        : screen === "transcript" && words.length
+          ? { kind: "transcript" as const, words }
+          : null;
+    if (!result) return;
+    const title = uiText(
+      result.kind === "analysis" ? "Video analysis" : "Video transcript",
+    );
+    const names = sources.map(({ name }) => name);
+    const fileStem = (names.length === 1 ? names[0].replace(/\.[^.]+$/, "") : project.title)
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
+      .trim()
+      .slice(0, 120);
+    setReportDownloading(true);
+    try {
+      const { makeToolPdf } = await import("@/lib/editor/tool-pdf");
+      download(
+        await makeToolPdf({ ...result, title, sources: names }),
+        `${fileStem || "EditAI"} - ${title}.pdf`,
+      );
+    } catch (error) {
+      fail(error);
+    } finally {
+      setReportDownloading(false);
+    }
+  }
   async function chooseConsent(allow: boolean) {
     setConsentSaving(true);
     setConsentError("");
@@ -3388,12 +3492,40 @@ export default function App({
       setRenameSaving(false);
     }
   }
-  async function removeProject(p: Project) {
-    await api("projects/" + p.id, undefined, "DELETE");
-    await deleteProject(p.id);
-    if (projectRef.current?.id === p.id) setProject(null);
-    setProjects(await listProjects());
-    setDeletingProject(null);
+  function toggleSelectedEdit(id: string) {
+    setSelectedEdits((previous) => {
+      if (!previous) return previous;
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  async function removeProjects() {
+    const deleted = new Set<string>();
+    const failed: Project[] = [];
+    let firstError: unknown;
+    const owner = projectsOwner;
+    // Both stores clean up unreferenced media. Delete one project at a time
+    // so each cleanup sees the current set of projects sharing its sources.
+    for (const item of deletingProjects) {
+      try {
+        await api("projects/" + item.id, undefined, "DELETE");
+        await deleteProject(item.id, owner);
+        deleted.add(item.id);
+      } catch (error) {
+        firstError ??= error;
+        failed.push(item);
+      }
+    }
+    if (projectRef.current && deleted.has(projectRef.current.id))
+      setProject(null);
+    setProjects((items) => items.filter(({ id }) => !deleted.has(id)));
+    setSelectedEdits((items) =>
+      items && new Set([...items].filter((id) => !deleted.has(id))),
+    );
+    setDeletingProjects(failed);
+    if (failed.length) throw Error(errorMessage(firstError));
   }
   const nav = async (s: Screen) => {
     if (!(await settingsSave.flush())) return;
@@ -3429,6 +3561,7 @@ export default function App({
       }
     }
     stayedOnUpload.current = false;
+    if (s !== "library") setSelectedEdits(null);
     setScreen(s);
     if (s === "settings") void settingsSave.flush();
     setMenu(false);
@@ -4003,7 +4136,7 @@ export default function App({
                         key={p.id}
                         p={p}
                         open={() => void openProject(p)}
-                        remove={() => setDeletingProject(p)}
+                        remove={() => setDeletingProjects([p])}
                       />
                     ))}
                   </div>
@@ -4016,12 +4149,73 @@ export default function App({
               </main>
             )}
             {screen === "library" && (
-              <main className="dashboard">
+              <main className="dashboard edits-library">
                 <div className="page-heading">
                   <div>
                     <h1>{uiText("Edits")}</h1>
                   </div>
                   <div className="library-actions">
+                    {projects.length > 0 && (
+                      <Button
+                        secondary
+                        onClick={() =>
+                          setSelectedEdits(selectedEdits ? null : new Set())
+                        }
+                      >
+                        {uiText(selectedEdits ? "Done" : "Select")}
+                      </Button>
+                    )}
+                    {selectedEdits && projects.length > 0 && (
+                      <>
+                        <span className="edits-selection-count" role="status">
+                          {uiText("{0} selected", { 0: selectedProjects.length })}
+                        </span>
+                        <Button
+                          secondary
+                          className="edits-icon-action"
+                          title={uiText(
+                            selectedProjects.length === projects.length
+                              ? "Clear selection"
+                              : "Select all",
+                          )}
+                          onClick={() =>
+                            setSelectedEdits(
+                              new Set(
+                                selectedProjects.length === projects.length
+                                  ? []
+                                  : projects.map(({ id }) => id),
+                              ),
+                            )
+                          }
+                        >
+                          <span className="edits-compact-icon" aria-hidden="true">
+                            {selectedProjects.length === projects.length ? (
+                              <X size={16} />
+                            ) : (
+                              <ListChecks size={16} />
+                            )}
+                          </span>
+                          <span className="edits-action-label">
+                            {uiText(
+                              selectedProjects.length === projects.length
+                                ? "Clear selection"
+                                : "Select all",
+                            )}
+                          </span>
+                        </Button>
+                        <Button
+                          className="edits-icon-action edits-delete-selected"
+                          title={uiText("Delete selected")}
+                          disabled={!selectedProjects.length}
+                          onClick={() => setDeletingProjects(selectedProjects)}
+                        >
+                          <Trash2 size={16} aria-hidden="true" />
+                          <span className="edits-action-label">
+                            {uiText("Delete selected")}
+                          </span>
+                        </Button>
+                      </>
+                    )}
                     <div
                       className="edits-layout-toggle"
                       role="group"
@@ -4061,8 +4255,16 @@ export default function App({
                       key={p.id}
                       p={p}
                       open={() => void openProject(p)}
-                      remove={() => setDeletingProject(p)}
+                      remove={() => setDeletingProjects([p])}
                       rename={() => startRename(p)}
+                      selection={
+                        selectedEdits
+                          ? {
+                              checked: selectedEdits.has(p.id),
+                              toggle: () => toggleSelectedEdit(p.id),
+                            }
+                          : undefined
+                      }
                     />
                   ))}
                 </div>
@@ -4514,7 +4716,9 @@ export default function App({
                           removing={removingMedia || !!busy}
                           projects={projects}
                           projectId={project!.id}
-                          onReuse={(origin, source, role) => void reuseLibraryMedia(origin, source, role)}
+                          loadReusableMedia={readReusableMedia}
+                          identifyReusableMedia={identifyReusableMedia}
+                          onReuse={(source, role) => void reuseLibraryMedia(source, role)}
                         />
                       </>
                     )}
@@ -4767,6 +4971,8 @@ export default function App({
                         )}
                         {textLayer && (
                           <MotionControls
+                            wordStyle={textLayer}
+                            onWordStyleChange={updateTextStyle}
                             value={{
                               animationIn: textLayer.animation,
                               animationOut: textLayer.animationOut,
@@ -5106,27 +5312,36 @@ export default function App({
                       {summary.highlights.map((h: string) => (
                         <p key={h}>{h}</p>
                       ))}
-                      <Button
-                        secondary
-                        onClick={() =>
-                          void navigator.clipboard
-                            .writeText(
-                              [
-                                summary.summary,
-                                summary.hook,
-                                ...summary.highlights,
-                              ].join("\n\n"),
-                            )
-                            .then(() => setNotice(uiText("Analysis copied.")))
-                        }
-                      >
-                        <Copy size={16} />
-                        {uiText("Copy analysis")}
-                      </Button>
+                      <div className="tool-result-actions">
+                        <Button
+                          secondary
+                          onClick={() =>
+                            void navigator.clipboard
+                              .writeText(
+                                [
+                                  summary.summary,
+                                  summary.hook,
+                                  ...summary.highlights,
+                                ].join("\n\n"),
+                              )
+                              .then(() => setNotice(uiText("Analysis copied.")))
+                          }
+                        >
+                          <Copy size={16} />
+                          {uiText("Copy analysis")}
+                        </Button>
+                        <Button
+                          disabled={reportDownloading}
+                          onClick={() => void downloadToolReport()}
+                        >
+                          <Download size={16} />
+                          {uiText("Download PDF")}
+                        </Button>
+                      </div>
                     </div>
                   ) : screen === "transcript" && doc.words.length ? (
                     <div className="transcript-card">
-                      <div className="section-heading">
+                      <div className="tool-result-actions transcript-actions">
                         <h3>
                           {doc.words.length} {uiText(" words")}
                         </h3>
@@ -5144,21 +5359,11 @@ export default function App({
                           {uiText("Copy transcript")}
                         </Button>
                         <Button
-                          secondary
-                          onClick={() =>
-                            download(
-                              new Blob(
-                                [doc.words.map((w) => w.text).join(" ")],
-                                {
-                                  type: "text/plain",
-                                },
-                              ),
-                              project!.title + ".txt",
-                            )
-                          }
+                          disabled={reportDownloading}
+                          onClick={() => void downloadToolReport()}
                         >
                           <Download size={15} />
-                          {uiText("Download")}
+                          {uiText("Download PDF")}
                         </Button>
                       </div>
                       <div>
@@ -5567,6 +5772,7 @@ export default function App({
                           const source = await probe(f);
                           if (source.kind !== "video")
                             throw Error("Choose video clips.");
+                          source.primaryFootage = true;
                           media.push({
                             id: source.id,
                             file: f,
@@ -5781,11 +5987,11 @@ export default function App({
           </div>
         </div>
       )}
-      {deletingProject && (
+      {deletingProjects.length > 0 && (
         <DeleteProjectDialog
-          title={deletingProject.title}
-          onClose={() => setDeletingProject(null)}
-          onDelete={() => removeProject(deletingProject)}
+          titles={deletingProjects.map(({ title }) => title)}
+          onClose={() => setDeletingProjects([])}
+          onDelete={removeProjects}
         />
       )}
       {deleteAccountOpen && (

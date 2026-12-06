@@ -156,3 +156,15 @@ test("invalid fade or motion settings fail atomically while old documents remain
   }
   assert.equal(doc.segments[0].appearance.animationIn, undefined);
 });
+
+test("shake is brief, bounded, and settles without shifting text or flickering", () => {
+  const settings = { animationIn: "shake", animationOut: "shake", animationDuration: 0.5 };
+  const samples = Array.from({ length: 51 }, (_, index) => motionAt(settings, index / 100, 3));
+  assert.equal(samples[0].offsetX, 0);
+  assert.equal(samples.at(-1)!.offsetX, 0);
+  assert.ok(samples.some(({ offsetX }) => offsetX > 0.005));
+  assert.ok(samples.some(({ offsetX }) => offsetX < -0.005));
+  assert.ok(samples.every(({ offsetX, opacity }) => Math.abs(offsetX) < 0.015 && opacity === 1));
+  assert.equal(validMotion({animationOut:"wordByWord"}, true), false);
+  assert.equal(validMotion({animationIn:"wordHighlight"}, true), true);
+});

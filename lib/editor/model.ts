@@ -28,6 +28,7 @@ export type Source = {
   mime: string;
   bytes?: number;
   libraryRole?: "overlay" | "audio";
+  primaryFootage?: true;
   transcribed?: boolean;
   speechJob?: string;
   speechAlignment?: { job: string; until: number };
@@ -89,6 +90,11 @@ export type TextLayer = {
   backgroundOpacity?: number;
   backgroundPadding?: number;
   backgroundRadius?: number;
+  backgroundFit?: "tight" | "line";
+  wordHighlightColor?: string;
+  wordHighlightBackground?: string;
+  wordHighlightScale?: number;
+  wordIds?: string[];
   anchor?: { segmentId: string; start: number; end: number };
 };
 export function isCaptionLayer(layer: TextLayer) {
@@ -142,7 +148,7 @@ export type Document = {
   canvas: "original" | "9:16" | "16:9" | "1:1";
   framing: "fit" | "fill";
   captionStyle?: Partial<
-    Omit<TextLayer, "id" | "text" | "anchor" | "start" | "end">
+    Omit<TextLayer, "id" | "text" | "anchor" | "start" | "end" | "wordIds">
   >;
   captionFormat: "standard" | "boxed" | "single";
 };
@@ -326,6 +332,12 @@ export function validate(d: Document) {
       (t.boxHeight != null && !finite(t.boxHeight, 0.03, 1)) ||
       (t.boxWidth != null && !finite(t.boxWidth, 0.05, 1)) ||
       !/^#[a-f0-9]{6}$/i.test(t.color) ||
+      (t.backgroundFit !== undefined && t.backgroundFit !== "tight" && t.backgroundFit !== "line") ||
+      [t.wordHighlightColor, t.wordHighlightBackground].some((color) =>
+        color !== undefined && color !== "transparent" && !/^#[a-f0-9]{6}$/i.test(color)) ||
+      (t.wordHighlightScale !== undefined && !finite(t.wordHighlightScale, 1, 1.24)) ||
+      (t.wordIds !== undefined && (!Array.isArray(t.wordIds) || t.wordIds.length > 2000 ||
+        t.wordIds.some((id) => typeof id !== "string" || !id.length || id.length > 128))) ||
       !validMotion(
         {
           animationIn: t.animation,
@@ -517,6 +529,7 @@ export function captions(d: Document, format = d.captionFormat) {
         animation: "none",
         ...out.captionStyle,
         anchor: { segmentId: s.id, start: a, end: b },
+        wordIds: group.map(({ id }) => id),
       });
       const current = out.texts.at(-1)!;
       const prior = out.texts.at(-2);
@@ -530,6 +543,7 @@ export function captions(d: Document, format = d.captionFormat) {
           prior.end = current.start;
         } else {
           prior.text += " " + current.text;
+          prior.wordIds = [...prior.wordIds!, ...current.wordIds!];
           prior.anchor.end = Math.max(prior.anchor.end, current.anchor.end);
           prior.end = Math.max(prior.end, current.end);
           out.texts.pop();
@@ -1125,6 +1139,8 @@ export function makeOverlay(d: Document, id: string, time: number) {
     throw Error(
       "Keep another clip on the main track before making an overlay.",
     );
+  const source = out.sources[clip.sourceIndex];
+  if (!source.libraryRole) source.primaryFootage = true;
   out.segments = out.segments.filter((s) => s.id !== id);
   out.texts = out.texts.filter((t) => t.anchor?.segmentId !== id);
   const len = duration(out),
@@ -1323,6 +1339,8 @@ function patchTextStyle(t: TextLayer, v: any) {
     backgroundOpacity: "backgroundOpacity",
     backgroundPadding: "backgroundPadding",
     backgroundRadius: "backgroundRadius",
+    backgroundFit: "backgroundFit",
+    wordHighlightScale: "wordHighlightScale",
     animationOut: "animationOut",
     animationDuration: "animationDuration",
   };
@@ -1332,6 +1350,8 @@ function patchTextStyle(t: TextLayer, v: any) {
   else if (v.outline && v.outline !== "automatic" && v.outline !== "none")
     t.outlineColor = v.outline;
   if (v.backgroundColor) t.background = color(v.backgroundColor);
+  if (v.wordHighlightColor) t.wordHighlightColor = color(v.wordHighlightColor);
+  if (v.wordHighlightBackground) t.wordHighlightBackground = color(v.wordHighlightBackground);
   if (v.shadowColor) t.shadowColor = color(v.shadowColor);
 }
 
@@ -1562,7 +1582,7 @@ export function applyOperations(
             y: op.media?.centerY ?? 0.5,
             width: op.media?.width ?? 0.5,
             opacity: 1,
-            volume: 1,
+            volume: op.media?.isMuted ? 0 : 1,
             appearance: appearance(),
           });
       }
@@ -1870,7 +1890,12 @@ export function applyOperations(
         for (const t of texts) t.y = op.value;
         break;
       case "captionStyle":
-        for (const t of texts) patchTextStyle(t, op.style || {});
+        for (const t of texts) {
+          patchTextStyle(t, op.style || {});
+          if (caption?.id === t.id && op.referenceBox && fitReferenceBox) {
+            Object.assign(t, fitReferenceBox(t, op.referenceBox, out));
+          }
+        }
         break;
       default:
         throw Error(

@@ -3023,6 +3023,75 @@ html[data-desktop-platform="darwin"]:has(.upload-review, .upload-processing)
   align-items: center;
   gap: 8px;
 }
+.edits-library {
+  container: edits / inline-size;
+}
+.library-actions > .button {
+  flex: none;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  gap: 6px;
+  border-radius: 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.edits-layout-toggle {
+  flex: none;
+}
+.edits-selection-count {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.edits-compact-icon {
+  display: none;
+}
+@container edits (max-width: 620px) {
+  .library-actions {
+    gap: 5px;
+  }
+  .library-actions > .button {
+    padding-inline: 7px;
+  }
+  .library-actions > .edits-icon-action {
+    width: 34px;
+    padding: 0;
+  }
+  .edits-selection-count,
+  .edits-action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .edits-compact-icon {
+    display: flex;
+  }
+}
+.edits-delete-selected.button {
+  background: var(--danger);
+  color: var(--bg);
+}
+.project-card[data-selected] {
+  border-color: var(--control);
+  box-shadow: inset 0 0 0 1px var(--control);
+}
+.project-card-select {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  cursor: pointer;
+}
+.project-card-select input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  cursor: pointer;
+}
 .edits-layout-toggle {
   border: 1px solid var(--border);
   padding: 3px;
@@ -3583,22 +3652,39 @@ html[data-desktop-platform="darwin"]:has(.upload-review, .upload-processing)
   width: 100%;
   max-width: none;
 }
+.tool-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.transcript-actions {
+  margin: 0 0 16px;
+}
+.transcript-actions h3 {
+  margin: 0 auto 0 0;
+}
 .tool-exit-dialog {
   margin: auto;
   width: min(440px, calc(100vw - 32px));
-  padding: 28px;
+  padding: 24px;
+  gap: 12px;
 }
 .tool-exit-dialog::backdrop {
   background: #0c192d66;
   backdrop-filter: blur(4px);
 }
 .tool-exit-dialog p {
-  margin: 16px 0;
+  margin: 0;
   color: var(--muted);
-  line-height: 1.6;
+  line-height: 1.5;
 }
 .tool-exit-dialog .checkbox {
-  margin-bottom: 24px;
+  margin: 0;
+}
+.tool-exit-dialog .confirmation-actions {
+  margin-top: 2px;
 }
 @media (max-width: 900px) {
   .analysis-layout {

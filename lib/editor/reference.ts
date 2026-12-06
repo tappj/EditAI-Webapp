@@ -5,9 +5,12 @@ import {
 import { referenceFontGuide } from "./reference-font-guide.ts";
 import {
   audioEvidence,
+  longestReferenceSpeechGap,
+  referenceSpeechWindows,
   temporalEvidence,
   type TemporalSample,
 } from "./reference-metrics.ts";
+import { speechRegions } from "./speech-regions";
 export type Reference = {
   kind: "image" | "video";
   name: string;
@@ -25,7 +28,7 @@ export type Reference = {
   textObservations?: TextObservation[];
   temporal?: ReturnType<typeof temporalEvidence>;
   audio?:
-    | ReturnType<typeof audioEvidence>
+    | (ReturnType<typeof audioEvidence> & { speechWindows?: { start: number; end: number }[] })
     | { status: "unavailable"; quietWindows: []; quietFraction: null };
 };
 export async function makeReference(
@@ -192,6 +195,32 @@ export async function makeReference(
         );
     }
     const temporal = temporalEvidence(samples, duration);
+    progress("Checking reference audio and speech");
+    let audio: Reference["audio"] = {
+      status: "unavailable",
+      quietWindows: [],
+      quietFraction: null,
+    };
+    // Send timing evidence only. Reference audio never needs a transcription job.
+    let ac: AudioContext | undefined;
+    try {
+      if (duration > 180) throw Error("Audio sampling is limited to three minutes.");
+      ac = new AudioContext();
+      const decoded = await ac.decodeAudioData(await file.arrayBuffer());
+      const mono = new Float32Array(decoded.length);
+      for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
+        const data = decoded.getChannelData(channel);
+        for (let i = 0; i < data.length; i++)
+          mono[i] += data[i] / decoded.numberOfChannels;
+      }
+      audio = audioEvidence(mono, decoded.sampleRate);
+      const detections = audio.status === "silent" ? [] : await speechRegions(mono, decoded.sampleRate);
+      if (detections) audio.speechWindows = referenceSpeechWindows(detections, duration).slice(0, 100);
+    } catch {
+      /* Some engines cannot decode an MP4 audio container. */
+    } finally {
+      await ac?.close();
+    }
     // Cover the full reference and keep close-up samples near the opening.
     const detailTimes = Array.from(
       { length: 8 },
@@ -202,8 +231,31 @@ export async function makeReference(
       for (const time of [0.75, duration > 2 && duration <= 20 ? 1.5 : 0.95])
         if (detailTimes.every((other) => Math.abs(other - time) > 0.05))
           detailTimes.push(time);
+    const speechGap = audio.status !== "unavailable" && longestReferenceSpeechGap(audio.speechWindows);
+    if (speechGap) {
+      // Keep a full-detail frame inside the cutaway, even when the regular
+      // samples land on either side or happen to show a transition.
+      const time = (speechGap.start + speechGap.end) / 2;
+      if (detailTimes.every((other) => Math.abs(time - other) > 0.25)) {
+        const closest = detailTimes.reduce(
+          (best, current, index) =>
+            current > 1 && (best === -1 ||
+              Math.abs(current - time) < Math.abs(detailTimes[best] - time))
+              ? index
+              : best,
+          -1,
+        );
+        if (closest !== -1) detailTimes[closest] = time;
+      }
+    }
     const sceneTimes: number[] = [];
-    if (duration > 3 && duration <= 20) {
+    if (speechGap && speechGap.end - speechGap.start >= 3) {
+      sceneTimes.push(...Array.from(
+        { length: 6 },
+        (_, i) => speechGap.start + (speechGap.end - speechGap.start) * (i + 0.5) / 6,
+      ));
+    }
+    if (!sceneTimes.length && duration > 3 && duration <= 20) {
       // Sample short shots missed by the evenly spaced full-size frames.
       const boundaries = [0];
       const changes = samples
@@ -323,30 +375,6 @@ export async function makeReference(
         times,
         repeatTransitions,
       });
-    }
-    progress("Measuring reference audio pauses");
-    let audio: Reference["audio"] = {
-      status: "unavailable",
-      quietWindows: [],
-      quietFraction: null,
-    };
-    // Decode locally when supported. No transcription job, uploaded audio or
-    // guessed speech timings; unavailable audio never blocks a visual reference.
-    const ac = duration <= 180 ? new AudioContext() : null;
-    try {
-      if (!ac) throw Error("Audio sampling is limited to three minutes.");
-      const decoded = await ac.decodeAudioData(await file.arrayBuffer());
-      const mono = new Float32Array(decoded.length);
-      for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
-        const data = decoded.getChannelData(channel);
-        for (let i = 0; i < data.length; i++)
-          mono[i] += data[i] / decoded.numberOfChannels;
-      }
-      audio = audioEvidence(mono, decoded.sampleRate);
-    } catch {
-      /* Some engines cannot decode an MP4 audio container. */
-    } finally {
-      await ac?.close();
     }
     try {
       const guide = await referenceFontGuide();

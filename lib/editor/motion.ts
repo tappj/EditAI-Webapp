@@ -10,6 +10,9 @@ export const TEXT_ANIMATIONS = [
   "slideLeft",
   "slideRight",
   "typewriter",
+  "wordByWord",
+  "wordHighlight",
+  "shake",
 ] as const;
 export type Animation = (typeof TEXT_ANIMATIONS)[number];
 export type MotionSettings = {
@@ -126,6 +129,14 @@ export function motionAt(
         result.offsetX +=
           (animation === "slideLeft" ? 1 : -1) * (exiting ? -1 : 1) * (1 - p);
         break;
+      case "shake": {
+        if (progress <= 0 || progress >= 1) break;
+        const phase = (exiting ? 1 - progress : progress) * Math.PI * 6;
+        const envelope = Math.sin(Math.PI * progress) * (1 - progress * 0.35);
+        result.offsetX += Math.sin(phase) * envelope * 0.014;
+        result.offsetY += Math.sin(phase * 1.38) * envelope * 0.003;
+        break;
+      }
       case "typewriter":
         result.visibleCharacters = Math.min(
           result.visibleCharacters,
@@ -141,6 +152,8 @@ export function motionAt(
 export function validMotion(settings: MotionSettings, text = false) {
   const names: readonly string[] = text ? TEXT_ANIMATIONS : MEDIA_ANIMATIONS;
   return (
+    settings.animationOut !== "wordByWord" &&
+    settings.animationOut !== "wordHighlight" &&
     [settings.animationIn, settings.animationOut].every(
       (value) => value === undefined || names.includes(value),
     ) &&

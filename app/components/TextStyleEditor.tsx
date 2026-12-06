@@ -106,7 +106,8 @@ export function TextStyleEditor({
                   ...(background !== "transparent"
                     ? {
                         backgroundOpacity: text.backgroundOpacity ?? 0.9,
-                        backgroundPadding: text.backgroundPadding ?? 0.012,
+                        backgroundFit: text.backgroundFit ?? (text.background === "transparent" ? "tight" : "line"),
+                        backgroundPadding: text.backgroundPadding ?? (text.background === "transparent" ? 0.006 : 0.012),
                         backgroundRadius: text.backgroundRadius ?? 0.01,
                       }
                     : {}),
@@ -119,6 +120,17 @@ export function TextStyleEditor({
         </div>
         {text.background !== "transparent" && (
           <>
+            <div className="text-style-choices" aria-label={uiText("Background fit")}>
+              {(["tight", "line"] as const).map((backgroundFit) => (
+                <button key={backgroundFit} type="button"
+                  aria-pressed={(text.backgroundFit ?? "line") === backgroundFit}
+                  onClick={() => onChange({ backgroundFit,
+                    backgroundPadding: text.backgroundPadding ?? (backgroundFit === "tight" ? 0.006 : 0.012),
+                  })}>
+                  {uiText(backgroundFit === "tight" ? "Tight lines" : "Full lines")}
+                </button>
+              ))}
+            </div>
             <ColorPicker
               label={uiText("Background color")}
               value={text.background}
@@ -136,11 +148,11 @@ export function TextStyleEditor({
               label="Background padding"
               displayScale={1080}
               unit="px"
-              resetValue={0.012}
+              resetValue={text.backgroundFit === "tight" ? 0.006 : 0.012}
               min={0.002}
               max={0.03}
               step={0.001}
-              value={text.backgroundPadding ?? 0.012}
+              value={text.backgroundPadding ?? (text.backgroundFit === "tight" ? 0.006 : 0.012)}
               onChange={(backgroundPadding) => onChange({ backgroundPadding })}
             />
             <Range

@@ -47,19 +47,18 @@ test("shared web/native chat repairs rejected output, bounds recovery and preser
       Date.now(),
       Date.now() + 60000,
     );
-  const api = createApi(
-    { DB: store, SESSION_ENCRYPTION_KEY: secret },
-    {
+  const env = { DB: store, SESSION_ENCRYPTION_KEY: secret };
+  const fixtureProvider = {
       ...provider,
-      ensureSignedIn: async () => ({
+      ensureSignedIn: async (key) => ({
         wallet: {
           claim_state: "claimed",
-          key_id: "fixture-chat",
+          account: { id: key === "another-account-key" ? "other-account" : "chat-account" },
           plan: { kind: "plan" },
         },
       }),
-    },
-  );
+  };
+  const api = createApi(env, fixtureProvider);
   const segment = {
     id: crypto.randomUUID(),
     source: 0,
@@ -77,8 +76,8 @@ test("shared web/native chat repairs rejected output, bounds recovery and preser
     supportedOperations: ["addText"],
   };
   const before = structuredClone(body);
-  const request = () =>
-    api(
+  const request = (handler = api) =>
+    handler(
       new Request("https://editai.test/api/ai/chat", {
         method: "POST",
         headers: {
@@ -156,6 +155,31 @@ test("shared web/native chat repairs rejected output, bounds recovery and preser
       error: "Add credits to continue.",
       url: "https://publikhq.com/wallet",
     });
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM limits WHERE id LIKE 'eva-message:%'").get().n, 3,
+      "internal repair attempts never claim additional messages");
+    store.database.prepare("DELETE FROM limits WHERE id LIKE 'eva-message:%'").run();
+    const engine = { run: async () => ({ message: "Done.", operations: [] }) };
+    const hosted = createApi(env, fixtureProvider, engine);
+    const desktop = (key = "fixture-only", handler = hosted) => handler(
+      new Request("https://editai.test/api/desktop-ai/eva-message", {
+        method: "POST",
+        headers: { origin: "https://editai.test", authorization: "Bearer " + key },
+      }),
+    );
+    for (let i = 0; i < 19; i++) {
+      const response = await (i % 2 ? request(hosted) : desktop());
+      assert.equal(response.status, 200);
+    }
+    const lastTwo = await Promise.all([request(hosted), desktop()]);
+    assert.deepEqual(lastTwo.map(r => r.status).sort(), [200, 429]);
+    assert.ok((await lastTwo.find(r => r.status === 429).json()).retryAt > Date.now());
+    assert.equal((await desktop("another-account-key")).status, 200);
+    const otherOwner = await hash("publik:account:other-account");
+    store.database.prepare("UPDATE limits SET expires_at=0 WHERE id LIKE 'eva-message:%' AND id NOT LIKE ?").run("eva-message:" + otherOwner + ":%");
+    assert.equal((await request(hosted)).status, 200, "expired messages release capacity");
+
+    const local = createApi(env, fixtureProvider, engine, false);
+    for (let i = 0; i < 22; i++) assert.equal((await request(local)).status, 200);
     assert.ok(
       logs.every(
         (l) =>

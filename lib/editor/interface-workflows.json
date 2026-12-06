@@ -21,5 +21,16 @@
   "Elapsed {0}",
   "{0} of {1} tasks complete",
   "Your cut and captions are ready.",
-  "Estimated progress"
+  "Estimated progress",
+  "Select",
+  "Select {0}",
+  "{0} selected",
+  "Select all",
+  "Clear selection",
+  "Delete selected",
+  "Delete selected edits?",
+  "This removes {0} edits from your library.",
+  "Download PDF",
+  "Video analysis",
+  "Video transcript"
 ]

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { referenceTextMode, isReferenceSpeechWord } from "../../lib/editor/reference-intent.ts";
 import { temporalEvidence, audioEvidence } from "../../lib/editor/reference-metrics.ts";
 import { newDocument, newSegment, captions, applyOperations, applyCaptionStyleCycle, textTiming } from "../../lib/editor/model.ts";
 import { validateChatRequest, validateChatReply, instructionsForChat, chatOperationKinds, chatSchemaFor, modelReferenceData } from "../../lib/ai/chat.mjs";
@@ -267,4 +268,71 @@ test("template layers require their own valid reference boxes and clip cues at t
     }],
   }, context);
   assert.deepEqual(measured.operations[0].referenceBox.lineCenters, [0.27, 0.28]);
+});
+
+test("implicit silent references select template or restyle while spoken captions keep the speech flow", () => {
+  for (const prompt of ["Can you add captions like this?", "Can you edit in this style?", "Use this style reference."]) {
+    assert.equal(referenceTextMode(prompt, false, false), "template");
+    assert.equal(referenceTextMode(prompt, false, true), "restyle");
+    assert.equal(referenceTextMode(prompt, true, true), undefined);
+  }
+  assert.equal(referenceTextMode("Match the style of my existing text", true, true), "restyle");
+  assert.equal(referenceTextMode("Add a template", true, true), "template");
+  assert.equal(referenceTextMode("Warm up the shadows", false, false), undefined);
+  assert.equal(referenceTextMode("Edit in this style, but no captions", false, false), undefined);
+  assert.equal(referenceTextMode("Edit in this style, but only match pacing", false, false), undefined);
+  assert.equal(isReferenceSpeechWord("[Music playing]"), false);
+  assert.equal(isReferenceSpeechWord("(background music)"), false);
+  assert.equal(isReferenceSpeechWord("♫"), false);
+  assert.equal(isReferenceSpeechWord("This music is too loud"), true);
+});
+
+test("reference text mode rejects speech requests and calibrates existing manual layers without replacing them", () => {
+  const document = fixture();
+  const title = {id:"editor-title",kind:"text",text:"My own title",start:1,end:4,
+    x:0.5,y:0.3,size:0.06,font:"Inter",color:"#ffffff",background:"transparent",outline:false,animation:"none"};
+  document.texts.push(title as any);
+  const box = {left:0.2,top:0.2,right:0.8,bottom:0.4,strokeWidth:0,lines:["A reference heading"]};
+  const base = {referenceBoxesV1:true,referenceTextMotionV1:true,reference:{textObservations:[{...box,confidence:0.9}]},
+    supportedOperations:chatOperationKinds,document};
+  const make = (operations: any[]) => ({message:"Matched your text.",generateCaptions:false,operations});
+  const restyle = {...base,referenceTextMode:"restyle"};
+  const matched = validateChatReply(make([{kind:"captionStyle",target:title.id,referenceBox:box,style:{italic:true}}]),restyle);
+  const styled = applyOperations(document,matched.operations,(layer, measurement) => ({...layer,x:measurement.left}));
+  const result = styled.texts.find(({id}) => id === title.id)!;
+  assert.equal(result.text,title.text);
+  assert.equal(result.start,title.start);
+  assert.equal(result.x,box.left);
+  assert.equal(result.italic,true);
+  assert.throws(() => validateChatReply(make([{kind:"updateText",target:title.id,text:"New words"}]),restyle), /preserve their wording/);
+  const template = {...base,referenceTextMode:"template",referenceTextTemplate:true};
+  assert.throws(() => validateChatReply({...make([]),generateCaptions:true},template), /omit speech generation/);
+  assert.throws(() => validateChatReply(make([]),template), /create editable placeholder layers/);
+  assert.ok(validateChatReply(make([{kind:"addText",text:"[Your heading]",start:0,end:2,referenceBox:box}]),template));
+});
+
+test("mixed reference sampling retains the speech gap and its cutaway sequence", () => {
+  const details = [0.75, 0.95, 3, 9, 15, 21, 27, 33, 39, 45]
+    .map((timeSeconds) => ({ role: "detail", timeSeconds }));
+  const opening = { role: "motion", times: [0, 0.08, 0.16, 0.24, 0.32, 0.4] };
+  const cutaway = { role: "motion", times: [18, 19, 20, 21, 22, 23] };
+  const reference = {
+    audio: { speechWindows: [{ start: 0, end: 17 }, { start: 25, end: 48 }] },
+    frames: [...details, opening, cutaway],
+  };
+  const picked = modelReferenceData({ reference }).reference.frames;
+  for (const frame of [details[2], details[5], details.at(-1), opening, cutaway])
+    assert.ok(picked.includes(frame));
+});
+
+test("reference clarification offers choices before making timeline changes", () => {
+  const context = { reference: { kind: "video" } };
+  const reply = {
+    message: "Which edit should I match?\nA) Caption styling\nB) Cut pacing\nC) Both",
+    operations: [],
+    generateCaptions: false,
+  };
+  assert.equal(validateChatReply(reply, context).message, reply.message);
+  assert.throws(() => validateChatReply({ ...reply, message: "Which edit should I match?" }, context), /2–3 choices/);
+  assert.throws(() => validateChatReply({ ...reply, generateCaptions: true }, context), /wait for the clarification/);
 });

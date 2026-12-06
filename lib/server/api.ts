@@ -2,7 +2,7 @@ import { SUPPORT_BODY_BYTES } from "../support-attachments";
 import { onboardingDisplayName } from "../editor/profile";
 import * as defaultPublik from "./publik";
 import { editJobStatus } from "./edit-checkpoints";
-import { sendSupport, supportReport } from "./support";
+import { iosSupportUser, sendSupport, supportReport } from "./support";
 import {
   batchAdmissionPrefix, isBatchRoute, issueBatchGrants, readBatchGrant, requireBatchScope, limitFeature,
 } from "./batch-quota";
@@ -14,6 +14,8 @@ import {
   sameOrigin,
   jsonBody,
   limit,
+  claimEvaMessage,
+  evaLimitPrefix,
 } from "./security";
 import { aiEngine as defaultAiEngine } from "../ai/engine.ts";
 import { deleteAiOwner } from "../ai/lifecycle.ts";
@@ -35,7 +37,15 @@ export type ApiEnvironment = {
   RESEND_API_KEY?: string;
   SUPPORT_FROM_EMAIL?: string;
 };
-export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngine: AiEngine = defaultAiEngine) {
+export function createApi(
+  env: ApiEnvironment, provider = defaultPublik, aiEngine: AiEngine = defaultAiEngine,
+  evaLimit?: false | ((key: string) => Promise<void>),
+) {
+  async function limitEva(db: D1Database, owner: string, key: string) {
+    if (evaLimit === false) return;
+    if (evaLimit) await evaLimit(key);
+    else await claimEvaMessage(db, owner);
+  }
   const {
     ApiError,
     provision,
@@ -274,6 +284,15 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           ),
         );
       }
+      if (path === "ios/support" && req.method === "POST") {
+        const db = env.DB;
+        if (!db) throw new ApiError(503, "Support is temporarily unavailable.");
+        await limit(db, "ios-support-ip:" + await hash(req.headers.get("cf-connecting-ip") || "native"), 30, 3600);
+        const user = await iosSupportUser(req.headers);
+        const owner = await hash("ios:" + user);
+        await limit(db, "ios-support:" + owner, 5, 3600);
+        return result(await sendSupport(env, supportReport(await jsonBody(req, SUPPORT_BODY_BYTES)), owner, "iOS user"));
+      }
       // Native clients relay with their genuine per-user Publik credential.
       // The hosted Resend secret never enters the desktop bundle or renderer.
       if (
@@ -305,6 +324,17 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           ),
         );
       }
+      if (path === "desktop-ai/eva-message" && req.method === "POST") {
+        const db = env.DB;
+        if (!db) throw new ApiError(503, "Eva is temporarily unavailable.");
+        await limit(db, "native-eva-ip:" + await hash(req.headers.get("cf-connecting-ip") || "native"), 150, 60);
+        const bearer = req.headers.get("authorization") || "";
+        if (!/^Bearer [^\s]{12,512}$/.test(bearer)) throw new ApiError(401, "Sign in with publik to continue.");
+        const { wallet } = await ensureSignedIn(bearer.slice(7), null);
+        const owner = await hash("publik:" + walletIdentity(wallet).reference);
+        await limitEva(db, owner, bearer.slice(7));
+        return result({ ok: true });
+      }
       if (path === "desktop-ai/execute" && req.method === "POST") {
         const db = env.DB;
         if (!db) throw new ApiError(503, "AI storage is temporarily unavailable.");
@@ -325,8 +355,9 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           return result(await editJobStatus(db, owner,
             await nativeJob(jobPrefix, envelope.path.slice("ai/edit-job/".length))));
         }
-        await limit(db, "ai-generation:" + owner, 30, 3600);
         validateAiBody(envelope.path, envelope.request);
+        if (envelope.path === "ai/chat") await limitEva(db, owner, key);
+        else await limit(db, "ai-generation:" + owner, 30, 3600);
         const body = {...envelope.request};
         if (typeof body.jobId === "string") body.jobId = await nativeJob(jobPrefix, body.jobId);
         return result(await aiEngine.run({path: envelope.path, body, db, owner, key,
@@ -788,6 +819,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
           db.prepare("DELETE FROM assets WHERE owner=?").bind(owner),
           db.prepare("DELETE FROM limits WHERE id>=? AND id<?")
             .bind(batchAdmissionPrefix(owner), batchAdmissionPrefix(owner) + "~"),
+          db.prepare("DELETE FROM limits WHERE id>=? AND id<?")
+            .bind(evaLimitPrefix(owner), evaLimitPrefix(owner) + "~"),
           db.prepare("DELETE FROM projects WHERE owner=?").bind(owner),
           db.prepare("DELETE FROM usage WHERE owner=?").bind(owner),
           db.prepare("DELETE FROM speech_jobs WHERE owner=?").bind(owner),
@@ -1383,7 +1416,8 @@ export function createApi(env: ApiEnvironment, provider = defaultPublik, aiEngin
         const b = await jsonBody(req, 2 * 1024 * 1024);
         if (batch) requireBatchScope(batch.job === b?.jobId);
         validateAiBody(path, b);
-        await limitFeature(db, owner, "ai-generation", 30, batch);
+        if (path === "ai/chat") await limitEva(db, owner, key);
+        else await limitFeature(db, owner, "ai-generation", 30, batch);
         const ownKey = s.choice === "own_key" && s.own_key
           ? JSON.parse(await decrypt(s.own_key, secret())) : null;
         return result(await aiEngine.run({path, body: b, db, owner, key,

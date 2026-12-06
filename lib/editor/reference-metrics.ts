@@ -1,5 +1,29 @@
 // Local measurements, not semantic speech recognition or a speed detector.
 export type TemporalSample = { time: number; change: number };
+type TimeRange = { start: number; end: number };
+
+// Short pauses within dialogue are different from sustained cutaway windows.
+export function referenceSpeechWindows(detections: TimeRange[], duration: number) {
+  const windows: TimeRange[] = [];
+  for (const { start, end } of detections) {
+    const boundedEnd = Math.min(end, duration);
+    if (boundedEnd <= start) continue;
+    const previous = windows.at(-1);
+    if (previous && start - previous.end < 0.65) previous.end = boundedEnd;
+    else windows.push({ start, end: boundedEnd });
+  }
+  return windows;
+}
+
+export function longestReferenceSpeechGap(windows: TimeRange[] = []) {
+  let gap: TimeRange | undefined;
+  for (let i = 1; i < windows.length; i++) {
+    const start = windows[i - 1].end, end = windows[i].start;
+    if (end - start >= 2 && (!gap || end - start > gap.end - gap.start))
+      gap = { start, end };
+  }
+  return gap;
+}
 export function temporalEvidence(samples: TemporalSample[], duration: number) {
   const differences = samples
     .slice(1)

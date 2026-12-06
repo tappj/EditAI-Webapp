@@ -405,3 +405,22 @@ test("chat accepts the editor's image overlays and source rounding tolerance wit
   request.sourceDurations[1] = 119.9;
   assert.throws(() => validateChatRequest(request), /Invalid media track/);
 });
+
+test("B-roll can be inserted muted while retaining the dialogue track", () => {
+  const d = fixture();
+  d.sources.push({ ...d.sources[0], id: crypto.randomUUID(), name: "Cutaway.mov" });
+  const op = {
+    kind: "addOverlay",
+    start: 1,
+    end: 4,
+    media: { source: 1, time: 2, width: 1 },
+  };
+  const edited = applyOperations(d, [
+    { ...op, media: { ...op.media, isMuted: true } },
+  ]);
+  assert.equal(edited.overlays[0].volume, 0);
+  assert.equal(edited.overlays[0].end, 5);
+  assert.deepEqual(edited.segments, d.segments);
+  assert.deepEqual(edited.words, d.words);
+  assert.equal(applyOperations(d, [op]).overlays[0].volume, 1);
+});

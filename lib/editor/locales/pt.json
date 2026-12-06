@@ -830,5 +830,16 @@
   "Added": "Adicionado",
   "Reuse": "Reutilizar",
   "Reuse {0}": "Reutilizar {0}",
-  "No reusable media in your other edits yet.": "Ainda não há mídias reutilizáveis nas suas outras edições."
+  "No reusable media in your other edits yet.": "Ainda não há mídias reutilizáveis nas suas outras edições.",
+  "Select": "Selecionar",
+  "Select {0}": "Selecionar {0}",
+  "{0} selected": "{0} na seleção",
+  "Select all": "Selecionar tudo",
+  "Clear selection": "Limpar seleção",
+  "Delete selected": "Excluir seleção",
+  "Delete selected edits?": "Excluir as edições selecionadas?",
+  "This removes {0} edits from your library.": "Isso remove {0} edições da sua biblioteca.",
+  "Download PDF": "Baixar PDF",
+  "Video analysis": "Análise do vídeo",
+  "Video transcript": "Transcrição do vídeo"
 }

@@ -830,5 +830,16 @@
   "Added": "追加済み",
   "Reuse": "再利用",
   "Reuse {0}": "{0}を再利用",
-  "No reusable media in your other edits yet.": "他の編集には再利用できる素材がありません。"
+  "No reusable media in your other edits yet.": "他の編集には再利用できる素材がありません。",
+  "Select": "選択",
+  "Select {0}": "{0}を選択",
+  "{0} selected": "{0} 件を選択中",
+  "Select all": "すべて選択",
+  "Clear selection": "選択を解除",
+  "Delete selected": "選択した項目を削除",
+  "Delete selected edits?": "選択した編集を削除しますか？",
+  "This removes {0} edits from your library.": "ライブラリから {0} 件の編集が削除されます。",
+  "Download PDF": "PDF をダウンロード",
+  "Video analysis": "動画分析",
+  "Video transcript": "動画の文字起こし"
 }

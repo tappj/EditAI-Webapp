@@ -100,6 +100,7 @@ export function referenceCaptionPhrases(
         start: part.cursor + (start - part.segment.start) / part.segment.speed,
         end: part.cursor + (end - part.segment.start) / part.segment.speed,
         anchor: { segmentId: part.segment.id, start, end },
+        wordIds: words.map(({ id }) => id),
       });
     }
     if (JSON.stringify(seen) !== JSON.stringify(expected))

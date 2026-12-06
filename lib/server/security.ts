@@ -105,3 +105,26 @@ export async function limit(
       retryAt: (bucket + 1) * seconds * 1000,
     });
 }
+
+export const evaLimitMessage = "You’ve reached Eva’s limit of 20 messages per hour. Try again when the limit resets.";
+
+export function evaLimitPrefix(owner: string) {
+  return "eva-message:" + owner + ":";
+}
+
+export async function claimEvaMessage(db: D1Database, owner: string, now = Date.now()) {
+  const prefix = evaLimitPrefix(owner);
+  const second = Math.floor(now / 1000);
+  const expires = Math.ceil(now / 1000) + 3600;
+  // The test and insert are one atomic SQLite write across concurrent requests.
+  const row = await db.prepare(
+    "INSERT INTO limits (id,count,expires_at) SELECT ?,1,? WHERE (SELECT COUNT(*) FROM limits WHERE id>=? AND id<? AND expires_at>?)<20 RETURNING id",
+  ).bind(prefix + crypto.randomUUID(), expires, prefix, prefix + "~", second).first<{ id: string }>();
+  if (row) return;
+  const oldest = await db.prepare(
+    "SELECT MIN(expires_at) AS expires FROM limits WHERE id>=? AND id<? AND expires_at>?",
+  ).bind(prefix, prefix + "~", second).first<{ expires: number | null }>();
+  throw Object.assign(new ApiError(429, evaLimitMessage), {
+    retryAt: (oldest?.expires ?? expires) * 1000,
+  });
+}

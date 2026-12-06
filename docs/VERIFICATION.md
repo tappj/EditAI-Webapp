@@ -4550,3 +4550,33 @@ path at the current playhead. Tests in Chromium and WebKit covered retained
 pixels, automatic and user-triggered recovery, near-end restart, and same-source
 hard cuts with MP4 export. Typecheck, 172 unit tests, 43 desktop tests, and both
 builds passed. The exact-project checks used isolated fixture authentication.
+
+## December 6 — EditAI 1.0.2 web release
+
+Sites version 213 publishes the editor batch at https://editai.it.com. The
+Site source commit edfb47204fb74f2f611c8df8349b28e3a61c739e and GitHub main
+merge 2b6a2a0da4ac4587296ce7ba3ba8ae3d5abf1a1d share tree
+87b0f11038b4b94cf4379817d6d8124948f77afc. Runtime revision 5 and the existing
+public audience and storage bindings are retained. The production health check
+reports configured authentication and storage, and the PDF logo asset returns
+a PNG. The batch includes mixed-reference speech and cutaway sampling,
+word-level effects, text styles, source-library and preview improvements,
+multi-project deletion, compact confirmations, and branded PDF exports.
+
+Typecheck, 184 unit/model tests, 43 desktop contracts, and the web and desktop
+builds passed. Nine local Chromium cases passed. WebKit passed eight cases on
+the first run and passed the preview-recovery case on an isolated retry after
+the first assertion sampled before the video frame painted. Six cases in each
+browser passed against the live Site, including reference handling, text
+effects, bulk deletion, and both PDF downloads. These browser tests use fixture
+authentication and AI replies. The earlier nine real Publik reference edits
+were run against local development, with rendered files kept outside the repo.
+
+GitHub PR 2's web and Windows QA passed. Its internal macOS QA bundle failed
+strict signature verification with a resource-seal error after local contract
+and build steps. This is separate from the Developer ID signed release and
+dedicated signed-installer workflow.
+
+Mac 1.0.2 is published after signed-installer and genuine installed-export
+acceptance. The web download manifest now points to the verified Mac artifact.
+See the desktop verification record for archive hashes and test boundaries.

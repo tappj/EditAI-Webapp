@@ -909,3 +909,37 @@ development docs. Future small changes stay on the local development branch;
 only a later explicit release request publishes another batch. The guard against
 unrequested main/tag pushes is restored. The currently authorized batch is done;
 return the checkout to codex/desktop-migration and make local testing available.
+
+## December 6 — EditAI Desktop 1.0.2
+
+The release uses the shared editor source merged in GitHub PR 2, main
+2b6a2a0da4ac4587296ce7ba3ba8ae3d5abf1a1d. Developer ID signing, Apple
+notarization, stapling and Gatekeeper passed for the app and the installer.
+Installer workflow 47687905932 assembled the branded DMG from the exact
+notarized ZIP in the private draft. The ZIP, staged DMG app and installed
+app.asar match SHA-256
+196c7273e2a2e97417643c9b5b174989040a7f4045ffba32f87b8efdefde4f41.
+The notarized DMG SHA-256 is
+43085ebeacb704a33bcb722efccaac037dac7dda83d3e589007c2bdd07fc66dc.
+
+The installed app at /Applications/EditAI.app passed genuine Publik
+authentication, local speech analysis, native playback, upload review,
+text motion and appearance checks, background behavior, and MP4 export.
+Export took 14.594 seconds and produced 19.10 seconds of H.264/AAC at
+854×480. Two synthetic QA projects were removed. This export-only run did
+not use provider inference and preserved the genuine account preferences.
+The previous 0.2.66 application is retained under ignored
+outputs/release102/mac-before. The installed Settings and onboarding graph
+checks passed and restored account state. The batch thumbnail and savings
+fixture expectations were updated to match the shipped multi-clip layout
+and current onboarding button.
+
+All 43 local desktop contracts passed. The separate internal macOS PR QA
+job failed strict verification of its test bundle with a resource-seal
+error. The Developer ID build, signed installer workflow, and genuine
+installed-app export all passed their own checks.
+
+The installed mascot and editor fixtures passed against the same archive, and
+the QA project cleanup verified the closed store. The guarded publisher made
+v1.0.2 public with the DMG, ZIP, blockmap, updater manifest, matching native
+source, and checksums. The public updater manifest identifies 1.0.2.

@@ -943,3 +943,20 @@ The installed mascot and editor fixtures passed against the same archive, and
 the QA project cleanup verified the closed store. The guarded publisher made
 v1.0.2 public with the DMG, ZIP, blockmap, updater manifest, matching native
 source, and checksums. The public updater manifest identifies 1.0.2.
+
+## December 7, 2026 — EditAI 1.0.3
+
+The Developer ID-signed app passed Apple notarization and Gatekeeper. GitHub
+Actions run 47970292463 assembled the DMG from the exact signed ZIP. Apple
+accepted the DMG separately, and the stapled installer and update package
+matched the installed app archive. Genuine installed-session acceptance passed
+with native MP4 export. Installed UI fixtures also passed for the compact mic
+placement, interim dictation, editable final draft, and explicit sending.
+Dictation used a simulated microphone and recognition fixture.
+
+The separate ad-hoc macOS QA bundle on the PR run failed strict resource-seal
+verification again on retry. The development-branch macOS check passed. The
+release used the separately verified Developer ID ZIP and notarized DMG.
+
+The guarded publisher released v1.0.3 with the signed DMG, update ZIP,
+blockmap, updater manifest, corresponding FFmpeg source and SHA-256 checksums.

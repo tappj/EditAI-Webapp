@@ -4580,3 +4580,18 @@ dedicated signed-installer workflow.
 Mac 1.0.2 is published after signed-installer and genuine installed-export
 acceptance. The web download manifest now points to the verified Mac artifact.
 See the desktop verification record for archive hashes and test boundaries.
+
+## December 7, 2026 — Eva dictation
+
+EditAI 1.0.3 places the microphone beside Send and displays interim speech when
+the browser has a supported on-device language pack. The configured speech
+provider handles the recorded take after Stop on other setups. Publik dictation
+checks for a finished job after 400 ms, then backs off to 1.5 seconds.
+
+Typecheck, 184 unit tests, 43 desktop contract tests, both builds, and seven
+targeted Chromium and WebKit tests passed locally. The same seven tests passed
+in both browsers against editai.it.com after Sites version 215 went live from
+the release changes merged in GitHub PR #4. The dictation tests used generated
+audio and fixture speech results for interim text and the two configured provider
+routes. They did not measure live provider turnaround or physical microphone
+behavior.

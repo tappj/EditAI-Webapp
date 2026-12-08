@@ -841,5 +841,9 @@
   "This removes {0} edits from your library.": "ライブラリから {0} 件の編集が削除されます。",
   "Download PDF": "PDF をダウンロード",
   "Video analysis": "動画分析",
-  "Video transcript": "動画の文字起こし"
+  "Video transcript": "動画の文字起こし",
+  "Dictate message": "メッセージを音声入力",
+  "Stop dictation": "音声入力を停止",
+  "Transcribing voice": "音声を書き起こしています",
+  "No speech detected in this recording.": "この録音では発話が検出されませんでした。"
 }

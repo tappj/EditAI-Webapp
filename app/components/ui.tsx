@@ -74,6 +74,7 @@ export function IconButton({
   return (
     <>
       <button
+        type="button"
         className="icon-button"
         aria-label={uiText(label)}
         title={tooltip ? undefined : label}

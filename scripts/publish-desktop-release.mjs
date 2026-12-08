@@ -15,7 +15,7 @@ try {
     );
   const dir = resolve("desktop/release"),
     arch = process.arch,
-    tag = "v1.0.2",
+    tag = "v1.0.3",
     app = resolve(
       dir,
       "mac" + (arch === "arm64" ? "-arm64" : "") + "/EditAI.app",
@@ -47,7 +47,7 @@ try {
     !accepted.runtime.sandbox ||
     !accepted.runtime.contextIsolation ||
     accepted.runtime.nodeIntegration ||
-    accepted.runtime.version !== "1.0.2"
+    accepted.runtime.version !== "1.0.3"
   )
     throw Error("Installed application acceptance has not passed.");
   if (
@@ -240,7 +240,7 @@ try {
   const names = (await readdir(dir)).filter(
     (n) =>
       n === "latest-mac.yml" ||
-      (n.startsWith(`EditAI-1.0.2-mac-${arch}.`) &&
+      (n.startsWith(`EditAI-1.0.3-mac-${arch}.`) &&
         /\.(dmg|zip|blockmap)$/.test(n) &&
         !n.endsWith(".dmg.blockmap")),
   );
@@ -276,7 +276,7 @@ try {
       signed.artifactSha256?.[name] !== sha(await readFile(resolve(dir, name)))
     )
       throw Error("Release artifacts changed after verification.");
-  const sourceName = "EditAI-1.0.2-native-corresponding-source.tar.xz";
+  const sourceName = "EditAI-1.0.3-native-corresponding-source.tar.xz";
   await copyFile(source, resolve(dir, sourceName));
   names.push(sourceName);
   const checksums = [];
@@ -287,9 +287,9 @@ try {
   const notes = resolve("outputs/desktop-release-notes.md");
   await writeFile(
     notes,
-    "EditAI Desktop 1.0.2 for macOS " +
+    "EditAI Desktop 1.0.3 for macOS " +
       arch +
-      ". Includes the expanded Eva reference styling and templates, independent manual text placement, speech and batch recovery, and automatic preview decoder recovery. Developer ID signed, notarized, and installed-app tested. Web: https://editai.it.com.\n",
+      ". Adds Eva prompt dictation beside Send, with live words on devices that support on-device speech recognition and faster checks for finished Publik transcripts. Developer ID signed, notarized, and installed-app tested. Web: https://editai.it.com.\n",
   );
   // The draft contains the exact signed ZIP used by macOS CI to assemble the DMG.
   // Keep it private until every release artifact and the installed app pass.
@@ -306,7 +306,7 @@ try {
   );
   if (!draft.isDraft)
     throw Error("Expected a private draft release before publication.");
-  const zipName = `EditAI-1.0.2-mac-${arch}.zip`;
+  const zipName = `EditAI-1.0.3-mac-${arch}.zip`;
   const remoteZip = draft.assets.find((asset) => asset.name === zipName);
   if (
     !remoteZip ||
@@ -345,7 +345,7 @@ try {
     "--repo",
     "tappj/EditAI-Webapp",
     "--title",
-    "EditAI Desktop 1.0.2",
+    "EditAI Desktop 1.0.3",
     "--notes-file",
     notes,
     "--draft=false",
@@ -358,7 +358,7 @@ try {
         {
           platform: "macos",
           arch,
-          version: "1.0.2",
+          version: "1.0.3",
           url: `https://github.com/tappj/EditAI-Webapp/releases/download/${tag}/${dmg}`,
           signed: true,
           notarized: true,

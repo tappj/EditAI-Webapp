@@ -841,5 +841,9 @@
   "This removes {0} edits from your library.": "Cette action retire {0} montages de votre bibliothèque.",
   "Download PDF": "Télécharger le PDF",
   "Video analysis": "Analyse de la vidéo",
-  "Video transcript": "Transcription de la vidéo"
+  "Video transcript": "Transcription de la vidéo",
+  "Dictate message": "Dicter le message",
+  "Stop dictation": "Arrêter la dictée",
+  "Transcribing voice": "Transcription de la voix",
+  "No speech detected in this recording.": "Aucune parole détectée dans cet enregistrement."
 }

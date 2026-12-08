@@ -1383,15 +1383,28 @@ input[type="radio"] {
   margin-top: 15px;
 }
 .chat-panel textarea {
+  display: block;
   width: 100%;
   min-height: 90px;
   font-size: 10px;
-  padding-bottom: 35px !important;
+  padding-bottom: 43px !important;
 }
-.chat-panel form button {
+.chat-panel .prompt-actions {
   position: absolute;
-  bottom: 13px;
   right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.prompt-voice-recorder:not(.is-recording) .mic-recording-dot {
+  display: none;
+}
+.chat-panel .prompt-actions > button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
   background: var(--accent);
   border-radius: 6px;
   color: #15232d;

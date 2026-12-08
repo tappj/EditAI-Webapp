@@ -267,8 +267,10 @@ function batchHeaders(grant?: string, source?: string): Record<string, string> {
     ? { "x-editai-batch": grant, "x-editai-batch-source": source }
     : { "x-editai-batch": grant };
 }
-async function requestApi(path: string, body?: unknown, method?: string, grant?: string, source?: string) {
-  const signal = path.startsWith("ai/") || path === "batch/start" ? activeSignal : undefined;
+async function requestApi(
+  path: string, body?: unknown, method?: string, grant?: string, source?: string,
+  signal = path.startsWith("ai/") || path === "batch/start" ? activeSignal : undefined,
+) {
   const r = await fetch("/api/" + path, {
     signal,
     method: method || (body === undefined ? "GET" : "POST"),
@@ -314,6 +316,65 @@ async function retryAudioTransfer<T>(work: () => Promise<T>, signal?: AbortSigna
       await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
     }
   }
+}
+async function uploadSpeechAudio(
+  audio: Blob,
+  speechApi: (path: string, body?: unknown) => Promise<any>,
+  signal?: AbortSignal,
+  headers: Record<string, string> = {},
+) {
+  const upload = await retryAudioTransfer(
+    () => speechApi("ai/audio-upload", { bytes: audio.size }), signal,
+  );
+  if (typeof upload.id !== "string" || typeof upload.uploadTicket !== "string")
+    throw Error("EditAI could not read the audio upload ticket. Please try again.");
+  await retryAudioTransfer(async () => {
+    const put = await fetch("/api/ai/audio-put", {
+      method: "PUT",
+      headers: {
+        "content-type": "audio/wav",
+        "x-upload-ticket": upload.uploadTicket,
+        ...headers,
+      },
+      body: audio,
+      signal,
+    }).catch(() => {
+      signal?.throwIfAborted();
+      throw Object.assign(Error("EditAI could not upload the audio."), { status: 503 });
+    });
+    if (!put.ok) {
+      const response = await put.json().catch(() => null) as {
+        error?: string;
+        retryAt?: number;
+        url?: string;
+      } | null;
+      throw Object.assign(
+        Error(response?.error || "EditAI could not upload the audio."),
+        { status: put.status, retryAt: response?.retryAt, url: response?.url },
+      );
+    }
+  }, signal);
+  signal?.throwIfAborted();
+  return upload.id;
+}
+function waitForTranscription(delay: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+function appendPrompt(draft: string, spoken: string) {
+  if (!spoken) return draft;
+  const space = draft && !/\s$/.test(draft) ? " " : "";
+  return `${draft}${space}${spoken}`.slice(0, 2000);
 }
 function rateLimitRetryAt(error: unknown) {
   const response = error as { status?: number; retryAt?: number } | null;
@@ -399,6 +460,8 @@ export default function App({
       { role: "user" | "assistant"; text: string }[]
     >([]),
     [prompt, setPrompt] = useState(""),
+    [livePrompt, setLivePrompt] = useState(""),
+    [dictationVersion, setDictationVersion] = useState(0),
     [ownKey, setOwnKey] = useState(""),
     [consent, setConsent] = useState(false),
     [telemetry, setTelemetry] = useState(true),
@@ -2921,40 +2984,11 @@ export default function App({
             setBusy(`Preparing audio · ${s.name}`);
             const audio = await audioSection(0, s.duration);
             evidenceAudio = audio;
-            activeSignal?.throwIfAborted();
-            const upload = await retryAudioTransfer(
-              () => speechApi("ai/audio-upload", { bytes: audio.size }), activeSignal,
+            const uploadId = await uploadSpeechAudio(
+              audio, speechApi, activeSignal, batchHeaders(grant, s.id),
             );
-            if (typeof upload.id !== "string" || typeof upload.uploadTicket !== "string")
-              throw Error("EditAI could not read the audio upload ticket. Please try again.");
-            await retryAudioTransfer(async () => {
-              const put = await fetch("/api/ai/audio-put", {
-                method: "PUT",
-                headers: {
-                  "content-type": "audio/wav",
-                  "x-upload-ticket": upload.uploadTicket,
-                  ...batchHeaders(grant, s.id),
-                },
-                body: audio,
-                signal: activeSignal,
-              }).catch(() => {
-                activeSignal?.throwIfAborted();
-                throw Object.assign(Error("EditAI could not upload the audio."), { status: 503 });
-              });
-              if (!put.ok) {
-                const response = await put.json().catch(() => null) as {
-                  error?: string;
-                  retryAt?: number;
-                } | null;
-                throw Object.assign(
-                  Error(response?.error || "Audio upload failed. Your original video was kept."),
-                  { status: put.status, retryAt: response?.retryAt },
-                );
-              }
-            }, activeSignal);
-            activeSignal?.throwIfAborted();
             const started = await speechApi("ai/transcription-job", {
-              uploadId: upload.id,
+              uploadId,
               sourceId: s.id,
               language,
             });
@@ -3020,21 +3054,7 @@ export default function App({
               "transcribe",
               d.sources.length,
             );
-            await new Promise<void>((resolve, reject) => {
-              const signal = activeSignal;
-              const abort = () => {
-                clearTimeout(timer);
-                reject(new DOMException("Cancelled", "AbortError"));
-              };
-              const timer = setTimeout(
-                () => {
-                  signal?.removeEventListener("abort", abort);
-                  resolve();
-                },
-                attempt < 20 ? 1000 : 2000,
-              );
-              signal?.addEventListener("abort", abort, { once: true });
-            });
+            await waitForTranscription(attempt < 20 ? 1000 : 2000, activeSignal);
           }
         } else {
           await transcribeSections();
@@ -3147,12 +3167,76 @@ export default function App({
       setTool("captions");
     });
   }
+  const draftPrompt = appendPrompt(prompt, livePrompt);
+  function addDictation(text: string) {
+    cancelPromptCaret();
+    promptRecall.current = null;
+    setPrompt((draft) => appendPrompt(draft, text));
+    setLivePrompt("");
+  }
+  function stopDictation() {
+    setDictationVersion((version) => version + 1);
+    setLivePrompt("");
+  }
+  async function dictatePrompt(file: File, signal: AbortSignal) {
+    if (!session?.profile.consent)
+      throw Error("Allow AI processing in Settings before sending audio.");
+    if (!(await hasAudioSignal(file))) throw Error("No speech detected in this recording.");
+    signal.throwIfAborted();
+    const speechApi = (path: string, body?: unknown) =>
+      requestApi(path, body, undefined, undefined, undefined, signal);
+    let transcript: {
+      text?: unknown;
+      segments?: { text?: unknown }[];
+      words?: { word?: unknown; text?: unknown }[];
+    } | undefined;
+    if (session.profile.choice === "publik") {
+      const uploadId = await uploadSpeechAudio(file, speechApi, signal);
+      const started = await speechApi("ai/transcription-job", {
+        uploadId,
+        sourceId: crypto.randomUUID(),
+        language,
+      });
+      if (typeof started.id !== "string" || !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(started.id))
+        throw Error("EditAI could not read the transcription ID.");
+      const deadline = Date.now() + 120000;
+      let pollDelay = 400;
+      while (Date.now() < deadline) {
+        const job = await speechApi("ai/transcription-job/" + started.id);
+        if (job.status === "completed") {
+          transcript = job;
+          break;
+        }
+        if (job.status === "failed") throw Error("Transcription failed.");
+        if (typeof job.status !== "string" || !job.status)
+          throw Error("EditAI could not read the transcription status.");
+        await waitForTranscription(pollDelay, signal);
+        pollDelay = Math.min(1500, pollDelay * 2);
+      }
+    } else {
+      const form = new FormData();
+      form.set("file", file);
+      if (validLanguage(language)) form.set("language", language);
+      transcript = await speechApi("ai/transcribe", form);
+    }
+    if (!transcript) throw Error("Transcription is still running.");
+    const cleanText = (value: unknown) => typeof value === "string" ? value.trim() : "";
+    const segments = Array.isArray(transcript.segments) ? transcript.segments : [];
+    const words = Array.isArray(transcript.words) ? transcript.words : [];
+    const line =
+      cleanText(transcript.text) ||
+      segments.map((segment) => cleanText(segment?.text)).filter(Boolean).join(" ") ||
+      words.map((word) => cleanText(word?.word ?? word?.text)).filter(Boolean).join(" ");
+    if (!line) throw Error("No speech detected in this recording.");
+    signal.throwIfAborted();
+    addDictation(line);
+  }
   async function sendChat() {
-    if (!doc || (!prompt.trim() && !reference) || operationActive.current)
+    if (!doc || (!draftPrompt.trim() && !reference) || operationActive.current)
       return;
     const initiatingProject = projectRef.current;
     if (!initiatingProject) return;
-    const draft = prompt;
+    const draft = draftPrompt;
     const message = draft.trim() || "Match this reference’s style";
     const requestPrompt = draft.trim() || defaultReferenceRequest;
     if (requestPrompt.length > 2000) {
@@ -3165,6 +3249,7 @@ export default function App({
       async () => {
         if (cropping) closeCrop();
         promptRecall.current = null;
+        stopDictation();
         setPrompt("");
         setMessages((m) => [...m, outgoing]);
         try {
@@ -4537,10 +4622,11 @@ export default function App({
                           <textarea
                             aria-label={uiText("Message EditAI")}
                             placeholder={uiText("Make it yours…")}
-                            value={prompt}
+                            value={draftPrompt}
                             onChange={(e) => {
                               cancelPromptCaret();
                               promptRecall.current = null;
+                              if (livePrompt) stopDictation();
                               setPrompt(e.target.value);
                             }}
                             onBlur={cancelPromptCaret}
@@ -4554,6 +4640,7 @@ export default function App({
                                 return;
                               }
                               if (
+                                livePrompt ||
                                 e.altKey ||
                                 e.shiftKey ||
                                 e.ctrlKey ||
@@ -4599,12 +4686,28 @@ export default function App({
                             }}
                             maxLength={2000}
                           />
-                          <button
-                            aria-label={uiText("Send message")}
-                            disabled={(!prompt.trim() && !reference) || !!busy}
-                          >
-                            <ArrowRight size={18} />
-                          </button>
+                          <div className="prompt-actions">
+                            <VoiceRecorder
+                              key={`${project?.id}:${dictationVersion}`}
+                              dictation
+                              maxDuration={30}
+                              language={language}
+                              onPreview={setLivePrompt}
+                              onDictated={addDictation}
+                              beforeStart={() => {
+                                if (!session?.profile.consent)
+                                  throw Error("Allow AI processing in Settings before sending audio.");
+                              }}
+                              onRecorded={dictatePrompt}
+                              onError={fail}
+                            />
+                            <button
+                              aria-label={uiText("Send message")}
+                              disabled={(!draftPrompt.trim() && !reference) || !!busy}
+                            >
+                              <ArrowRight size={18} />
+                            </button>
+                          </div>
                         </form>
                       </div>
                     ) : editorPanel === "text" || editorPanel === "captions" ? (

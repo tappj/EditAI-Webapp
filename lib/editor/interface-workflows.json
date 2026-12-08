@@ -32,5 +32,9 @@
   "This removes {0} edits from your library.",
   "Download PDF",
   "Video analysis",
-  "Video transcript"
+  "Video transcript",
+  "Dictate message",
+  "Stop dictation",
+  "Transcribing voice",
+  "No speech detected in this recording."
 ]

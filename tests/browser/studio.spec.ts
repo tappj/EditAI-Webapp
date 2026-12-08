@@ -82,6 +82,12 @@ async function sendUpload(page: import("@playwright/test").Page) {
   await expect(page.locator(".upload-review")).toHaveCount(0);
 }
 
+async function sendUploadWithoutAutomaticEdits(page: import("@playwright/test").Page) {
+  await page.getByRole("checkbox", { name: "Auto Cut", exact: true }).uncheck();
+  await page.getByRole("checkbox", { name: "Add Captions", exact: true }).uncheck();
+  await sendUpload(page);
+}
+
 test("upload preview can start from a tap when automatic buffering readiness is withheld", async ({ page }) => {
   await authenticated(page);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1933,7 +1939,7 @@ test("Publik Chirp upload flow creates one resumable word-timestamp job per sour
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
-  await sendUpload(page);
+  await sendUploadWithoutAutomaticEdits(page);
   await page
     .getByRole("button", { name: "Auto captions workspace", exact: true })
     .click();
@@ -1954,6 +1960,166 @@ test("Publik Chirp upload flow creates one resumable word-timestamp job per sour
   expect(jobs).toBe(1);
 });
 
+for (const choice of ["own_key", "publik"] as const) {
+  test(`Eva dictation appends an editable draft using ${choice}`, async ({ page, browserName }) => {
+    await authenticated(page);
+    await page.route("**/api/session", (r) =>
+      r.fulfill({ json: { ...session, profile: { ...session.profile, choice } } }),
+    );
+    await page.addInitScript(() => {
+      for (const name of ["SpeechRecognition", "webkitSpeechRecognition"])
+        Object.defineProperty(window, name, { value: undefined });
+      const devices = navigator.mediaDevices;
+      Object.defineProperty(navigator, "mediaDevices", { value: devices });
+      Object.defineProperty(devices, "getUserMedia", {
+        value: async () => {
+          const audio = new AudioContext();
+          await audio.resume();
+          const oscillator = audio.createOscillator();
+          const target = audio.createMediaStreamDestination();
+          oscillator.connect(target);
+          oscillator.start();
+          return target.stream;
+        },
+      });
+    });
+    await openStudio(page);
+    await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+    await sendUploadWithoutAutomaticEdits(page);
+    await page.getByRole("button", { name: "Open EditAI chat", exact: true }).click();
+
+    let jobs = 0;
+    let polls = 0;
+    let chatRequests = 0;
+    await page.route("**/api/ai/chat", (r) => {
+      chatRequests++;
+      return r.fulfill({ json: { message: "Applied.", operations: [] } });
+    });
+    if (choice === "publik") {
+      await page.route("**/api/ai/audio-upload", (r) => {
+        expect(r.request().postDataJSON().bytes).toBeGreaterThan(44);
+        return r.fulfill({ json: { id: "upl_eva", uploadTicket: "eva-test-ticket" } });
+      });
+      await page.route("**/api/ai/audio-put", (r) => {
+        expect(r.request().method()).toBe("PUT");
+        expect(r.request().headers()["x-upload-ticket"]).toBe("eva-test-ticket");
+        expect(r.request().headers()["content-type"]).toBe("audio/wav");
+        // WebKit route interception omits binary request bodies.
+        if (browserName === "chromium")
+          expect(r.request().postDataBuffer()?.subarray(0, 4).toString()).toBe("RIFF");
+        return r.fulfill({ status: 200, body: "" });
+      });
+      await page.route("**/api/ai/transcription-job", (r) => {
+        jobs++;
+        expect(r.request().postDataJSON()).toMatchObject({
+          uploadId: "upl_eva", sourceId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+        });
+        return r.fulfill({ json: { id: "trx_eva" } });
+      });
+      await page.route("**/api/ai/transcription-job/trx_eva", (r) =>
+        r.fulfill({ json: ++polls === 1
+          ? { status: "running" }
+          : { status: "completed", segments: [{ text: "Add a warm look." }] } }),
+      );
+    } else {
+      await page.route("**/api/ai/transcribe", (r) => {
+        jobs++;
+        expect(r.request().headers()["content-type"]).toMatch(/^multipart\/form-data/);
+        if (browserName === "chromium")
+          expect(r.request().postDataBuffer()?.includes(Buffer.from("RIFF"))).toBe(true);
+        return r.fulfill({ json: { text: "Add a warm look." } });
+      });
+    }
+    const draft = page.getByRole("textbox", { name: "Message EditAI" });
+    const mic = page.getByRole("button", { name: "Dictate message", exact: true });
+    const send = page.getByRole("button", { name: "Send message" });
+    const [micBox, sendBox, draftBox] = await Promise.all([
+      mic.boundingBox(), send.boundingBox(), draft.boundingBox(),
+    ]);
+    expect(sendBox!.x - micBox!.x - micBox!.width).toBeCloseTo(4, 0);
+    expect(micBox!.y).toBeCloseTo(sendBox!.y, 0);
+    expect(draftBox!.y + draftBox!.height - sendBox!.y - sendBox!.height).toBeCloseTo(8, 0);
+    await expect(draft).toHaveCSS("min-height", "90px");
+    await draft.fill("Trim the intro.");
+    await mic.click();
+    const stop = page.getByRole("button", { name: "Stop dictation", exact: true });
+    await expect(stop).toBeVisible();
+    await draft.fill("Keep the intro.");
+    await page.waitForTimeout(1100);
+    await stop.click();
+    await expect(draft).toHaveValue("Keep the intro. Add a warm look.");
+    expect(jobs).toBe(1);
+    expect(polls).toBe(choice === "publik" ? 2 : 0);
+    expect(chatRequests).toBe(0);
+    await expect(page.locator(".audio-row .layer-clip")).toHaveCount(0);
+    await draft.fill("Keep the intro. Use cooler colors.");
+    await expect(send).toBeEnabled();
+  });
+}
+
+test("Eva shows on-device speech as it arrives and keeps the final text", async ({ page }) => {
+  await authenticated(page);
+  await page.addInitScript(() => {
+    const devices = navigator.mediaDevices;
+    Object.defineProperty(navigator, "mediaDevices", { value: devices });
+    Object.defineProperty(devices, "getUserMedia", {
+      value: async () => {
+        const audio = new AudioContext();
+        await audio.resume();
+        return audio.createMediaStreamDestination().stream;
+      },
+    });
+    class TestRecognition {
+      static available({ processLocally }: { processLocally: boolean }) {
+        return Promise.resolve(processLocally ? "available" : "unavailable");
+      }
+      processLocally = false;
+      interimResults = false;
+      onresult?: (event: { results: [{ 0: { transcript: string }; isFinal: boolean }] }) => void;
+      onend?: () => void;
+      emit(text: string, isFinal: boolean) {
+        this.onresult?.({ results: [{ 0: { transcript: text }, isFinal }] });
+      }
+      start(track: MediaStreamTrack) {
+        if (!this.processLocally || !this.interimResults || track.kind !== "audio")
+          throw new Error("Live dictation must use the local microphone track.");
+        window.addEventListener("test-dictation-words", (event) =>
+          this.emit((event as CustomEvent<string>).detail, false),
+        );
+      }
+      stop() {
+        this.emit("Make it warmer.", true);
+        this.onend?.();
+      }
+      abort() {}
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: TestRecognition });
+  });
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await sendUploadWithoutAutomaticEdits(page);
+  await page.getByRole("button", { name: "Open EditAI chat", exact: true }).click();
+  let uploads = 0;
+  await page.route("**/api/ai/transcribe", (r) => {
+    uploads++;
+    return r.fulfill({ json: { text: "Unexpected upload." } });
+  });
+  const draft = page.getByRole("textbox", { name: "Message EditAI" });
+  await draft.fill("Keep the intro.");
+  const mic = page.getByRole("button", { name: "Dictate message" });
+  await mic.click();
+  const stop = page.getByRole("button", { name: "Stop dictation" });
+  await expect(stop).toBeVisible();
+  for (const text of ["Make it", "Make it warmer"]) {
+    await page.evaluate((detail) => window.dispatchEvent(new CustomEvent("test-dictation-words", { detail })), text);
+    await expect(draft).toHaveValue(`Keep the intro. ${text}`);
+  }
+  await stop.click();
+  await expect(draft).toHaveValue("Keep the intro. Make it warmer.");
+  await expect(mic).toBeEnabled();
+  expect(uploads).toBe(0);
+});
+
 test("EditAI chat generates captions from recoverable ASR timing and supports terminal-style keys", async ({
   page,
 }) => {
@@ -1963,7 +2129,7 @@ test("EditAI chat generates captions from recoverable ASR timing and supports te
     .locator("input[type=file]")
     .first()
     .setInputFiles("outputs/fixture.mp4");
-  await sendUpload(page);
+  await sendUploadWithoutAutomaticEdits(page);
   let transcriptions = 0;
   await page.route("**/api/ai/transcribe", (r) => {
     transcriptions++;
@@ -4273,7 +4439,7 @@ test("timeline toolbar, centered rename and inline microphone recording preserve
         buffer: await readFile(join(process.cwd(), "outputs/fixture.mp4")),
       },
     ]);
-  await sendUpload(page);
+  await sendUploadWithoutAutomaticEdits(page);
   await expect(
     page.getByRole("button", { name: "Add media", exact: true }),
   ).toHaveCount(0);

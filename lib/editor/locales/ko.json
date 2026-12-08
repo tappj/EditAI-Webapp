@@ -841,5 +841,9 @@
   "This removes {0} edits from your library.": "라이브러리에서 편집 {0}개가 삭제됩니다.",
   "Download PDF": "PDF 다운로드",
   "Video analysis": "동영상 분석",
-  "Video transcript": "동영상 전사"
+  "Video transcript": "동영상 전사",
+  "Dictate message": "메시지 음성 입력",
+  "Stop dictation": "음성 입력 중지",
+  "Transcribing voice": "음성을 텍스트로 변환 중",
+  "No speech detected in this recording.": "이 녹음에서 음성이 감지되지 않았습니다."
 }

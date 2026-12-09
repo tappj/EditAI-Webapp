@@ -845,5 +845,11 @@
   "Dictate message": "Nachricht diktieren",
   "Stop dictation": "Diktat beenden",
   "Transcribing voice": "Sprache wird transkribiert",
-  "No speech detected in this recording.": "In dieser Aufnahme wurde keine Sprache erkannt."
+  "No speech detected in this recording.": "In dieser Aufnahme wurde keine Sprache erkannt.",
+  "Cleanup audio": "Audio bereinigen",
+  "Cleaning audio": "Audio wird bereinigt",
+  "Audio cleaned.": "Audio bereinigt.",
+  "Audio cleaned. Clips without audio were skipped.": "Audio bereinigt. Clips ohne Ton wurden übersprungen.",
+  "This clip’s audio could not be cleaned.": "Das Audio dieses Clips konnte nicht bereinigt werden.",
+  "The edit changed while cleaning audio. Try again.": "Die Bearbeitung wurde während der Audiobereinigung geändert. Versuche es erneut."
 }

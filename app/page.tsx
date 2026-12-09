@@ -72,6 +72,7 @@ import {
   Redo,
   CircleHelp,
   CircleAlert,
+  AudioWaveform,
   Scissors,
   Settings,
   ShieldCheck,
@@ -132,6 +133,7 @@ import {
   Player,
   canvasSize,
   extractAudio,
+  cleanAudio,
   cancelFFmpeg,
 } from "@/lib/editor/media";
 import {
@@ -435,6 +437,7 @@ export default function App({
     [playhead, setPlayhead] = useState(0),
     [playing, setPlaying] = useState(false),
     [selected, setSelected] = useState(""),
+    [highlightedClips, setHighlightedClips] = useState<Set<string>>(new Set()),
     [tool, setTool] = useState("clip"),
     [editorPanel, setEditorPanel] = useState("media"),
     [removingMedia, setRemovingMedia] = useState(false),
@@ -911,6 +914,13 @@ export default function App({
     segment = doc?.segments.find((s) => s.id === selected),
     textLayer = doc?.texts.find((t) => t.id === selectedText);
   const manualTextSelected = !!textLayer && !isCaptionLayer(textLayer);
+  const primaryClip = selectedLayer ? (selectedLayer.track !== "texts" ? selectedLayer.id : "") : selectedText ? "" : selected;
+  const cleanupClips = doc ? [...doc.segments, ...doc.overlays, ...doc.audio]
+    .filter((clip) => (clip.id === primaryClip || highlightedClips.has(clip.id)) &&
+      doc.sources[clip.sourceIndex]?.kind !== "image" &&
+      doc.sources[clip.sourceIndex]?.hasAudio !== false) : [];
+  const cleanupApplied = cleanupClips.length > 0 && cleanupClips.every((clip) => clip.audioCleanup);
+  useEffect(() => setHighlightedClips(new Set()), [project?.id, screen]);
   const individualTextStyle = textLayer && (manualTextSelected || onlySelectedText);
   const mediaSelection: {
     track: "segments" | "audio" | "overlays";
@@ -1692,6 +1702,7 @@ export default function App({
     operationActive.current = true;
     try {
       const id = current.document.sources[index].id;
+      const removed = current.document.sources.filter((source) => source.id === id || source.cleanupOf === id);
       const next = {
         ...current,
         document: removeUnusedSource(current.document, index),
@@ -1705,11 +1716,13 @@ export default function App({
       setProject(next);
       await saveProject(next);
       await persistRemoteProject(next);
-      await api("assets/" + id, undefined, "DELETE");
-      await deleteUnusedMedia(id);
       const nextUrls = { ...urlsRef.current };
-      if (nextUrls[id]?.startsWith("blob:")) URL.revokeObjectURL(nextUrls[id]);
-      delete nextUrls[id];
+      for (const source of removed) {
+        await api("assets/" + source.id, undefined, "DELETE");
+        await deleteUnusedMedia(source.id);
+        if (nextUrls[source.id]?.startsWith("blob:")) URL.revokeObjectURL(nextUrls[source.id]);
+        delete nextUrls[source.id];
+      }
       setUrls(nextUrls);
       setProjects(await listProjects());
     } catch (e) {
@@ -1721,6 +1734,7 @@ export default function App({
   }
   function deleteSelection() {
     if (!doc) return;
+    setHighlightedClips(new Set());
     try {
       if (selectedLayer && selectedLayer.track !== "segments") {
         change(
@@ -1753,6 +1767,36 @@ export default function App({
     } catch (e) {
       fail(e);
     }
+  }
+  function selectTimeline(track: Track, id: string, selection?: "toggle" | "range") {
+    if (!doc) return;
+    const group = new Set<string>();
+    if (selection && track !== "texts") {
+      for (const clip of [...doc.segments, ...doc.audio, ...doc.overlays])
+        if (highlightedClips.has(clip.id) || clip.id === primaryClip) group.add(clip.id);
+      const clips = doc[track].map((clip) => clip.id);
+      const anchor = clips.indexOf(primaryClip);
+      if (selection === "range" && anchor >= 0) {
+        const target = clips.indexOf(id);
+        for (const clip of clips.slice(Math.min(anchor, target), Math.max(anchor, target) + 1))
+          group.add(clip);
+      } else if (selection === "toggle" && group.has(id)) {
+        group.delete(id);
+        id = [...group].at(-1) || "";
+        if (id)
+          track = doc.segments.some((clip) => clip.id === id) ? "segments"
+            : doc.overlays.some((clip) => clip.id === id) ? "overlays" : "audio";
+      } else group.add(id);
+    }
+    setHighlightedClips(group);
+    closeCrop();
+    scrollInspector();
+    player.current?.pause();
+    setPlaying(false);
+    setSelectedLayer(id ? { track, id } : null);
+    if (track === "segments" || !id) setSelected(id);
+    setSelectedText(track === "texts" ? id : "");
+    setTool(track === "texts" ? "captions" : "clip");
   }
   function updateClip(fn: (s: Segment) => void) {
     if (!segment) return;
@@ -1789,6 +1833,13 @@ export default function App({
     player.current?.pause();
     setPlaying(false);
     const restored = structuredClone(document);
+    // Keep already generated audio available across undo and redo.
+    for (const source of projectRef.current!.document.sources) {
+      if (source.cleanupOf && restored.sources.length < 100 &&
+          restored.sources.some((item) => item.id === source.cleanupOf) &&
+          !restored.sources.some((item) => item.cleanupOf === source.cleanupOf))
+        restored.sources.push(source);
+    }
     const next = { ...projectRef.current!, document: restored };
     projectRef.current = next;
     setProject(next);
@@ -2569,6 +2620,7 @@ export default function App({
             if (!clip || s.kind === "image")
               throw Error("Choose playable audio to replace this sound.");
             clip.sourceIndex = i;
+            delete clip.audioCleanup;
             clip.sourceStart = 0;
             clip.end = Math.min(
               clip.end,
@@ -2682,6 +2734,7 @@ export default function App({
       const audio = {
         id: crypto.randomUUID(),
         sourceIndex: clip.sourceIndex,
+        audioCleanup: clip.audioCleanup,
         sourceStart: clip.start,
         start,
         end,
@@ -2700,6 +2753,79 @@ export default function App({
     } catch (e) {
       fail(e);
     }
+  }
+  async function toggleAudioCleanup() {
+    const current = projectRef.current;
+    if (!current || !cleanupClips.length || operationActive.current) return;
+    const selectedIds = new Set(cleanupClips.map((clip) => clip.id));
+    if (cleanupApplied) {
+      patch((draft) => {
+        for (const clip of [...draft.segments, ...draft.overlays, ...draft.audio])
+          if (selectedIds.has(clip.id)) delete clip.audioCleanup;
+      });
+      return;
+    }
+    player.current?.pause();
+    setPlaying(false);
+    await run("Cleaning audio", async () => {
+      const draft = structuredClone(current.document);
+      const additions: { id: string; file: File; mime: string }[] = [];
+      const nextUrls = { ...urlsRef.current };
+      let committed = false;
+      try {
+        const originals = [...new Set(cleanupClips.map((clip) => draft.sources[clip.sourceIndex]))];
+        const cleaned = new Set(draft.sources.map((source) => source.cleanupOf));
+        for (const [index, source] of originals.entries()) {
+          activeSignal?.throwIfAborted();
+          if (!cleaned.has(source.id)) {
+            const media = await loadProjectMedia(source);
+            const audio = await cleanAudio(media, source.duration, activeSignal);
+            if (audio) {
+              const id = crypto.randomUUID();
+              const file = new File([audio], source.name + ".clean.m4a", { type: audio.type });
+              if (draft.sources.length >= 100) throw Error("This project exceeds the editor limits.");
+              await saveMedia(id, file, file.type);
+              additions.push({ id, file, mime: file.type });
+              draft.sources.push({
+                id, name: file.name, kind: "audio", mime: file.type, bytes: file.size,
+                duration: source.duration, width: 0, height: 0, cleanupOf: source.id,
+              });
+              nextUrls[id] = mediaURL(desktop() ? (await loadMedia(id))! : file);
+              cleaned.add(source.id);
+            } else source.hasAudio = false;
+          }
+          setProgress((index + 1) / originals.length);
+        }
+        activeSignal?.throwIfAborted();
+        if (projectRef.current?.id !== current.id) return;
+        if (projectRef.current.document !== current.document)
+          throw Error("The edit changed while cleaning audio. Try again.");
+        for (const clip of [...draft.segments, ...draft.overlays, ...draft.audio])
+          if (selectedIds.has(clip.id) && cleaned.has(draft.sources[clip.sourceIndex].id))
+            clip.audioCleanup = true;
+        const count = cleanupClips.filter((clip) => cleaned.has(draft.sources[clip.sourceIndex].id)).length;
+        if (!count) throw Error(NO_AUDIO);
+        validate(draft);
+        const saved = { ...current, document: draft, updatedAt: Date.now() };
+        await saveProject(saved);
+        committed = true;
+        persistedProject.current = saved;
+        if (additions.length) setUrls(nextUrls);
+        change(draft, saved);
+        setProjects(await listProjects());
+        await syncProject(saved, additions);
+        setNotice(count === cleanupClips.length
+          ? uiText("Audio cleaned.")
+          : uiText("Audio cleaned. Clips without audio were skipped."));
+      } finally {
+        if (!committed) {
+          for (const { id } of additions) {
+            if (nextUrls[id]?.startsWith("blob:")) URL.revokeObjectURL(nextUrls[id]);
+            await deleteUnusedMedia(id).catch(() => {});
+          }
+        }
+      }
+    });
   }
   async function ensureWords(
     d: Document,
@@ -4895,6 +5021,7 @@ export default function App({
                         ) {
                           setSelected("");
                           setSelectedLayer(null);
+                          setHighlightedClips(new Set());
                         }
                       }}
                     >
@@ -4917,6 +5044,7 @@ export default function App({
                           onlySelectedText={onlySelectedText}
                           onChange={change}
                           onSelect={(id, track) => {
+                            setHighlightedClips(new Set());
                             setSelectedText(track === "texts" ? id : "");
                             setSelectedLayer({ track, id });
                             setTool(track === "texts" ? "captions" : "clip");
@@ -5321,6 +5449,14 @@ export default function App({
                         <Copy size={16} />
                       </IconButton>
                       <IconButton
+                        label={uiText("Cleanup audio")}
+                        pressed={cleanupApplied}
+                        disabled={!cleanupClips.length || !!busy}
+                        onClick={() => void toggleAudioCleanup()}
+                      >
+                        <AudioWaveform size={17} />
+                      </IconButton>
+                      <IconButton
                         label={uiText("Delete")}
                         disabled={
                           (!selectedLayer && !segment) ||
@@ -5339,6 +5475,7 @@ export default function App({
                     doc={doc}
                     playhead={playhead}
                     selected={selectedLayer?.id || selectedText || selected}
+                    highlighted={highlightedClips}
                     onSeek={(t) => {
                       player.current?.pause();
                       setPlaying(false);
@@ -5350,25 +5487,9 @@ export default function App({
                       setSelected("");
                       setSelectedLayer(null);
                       setSelectedText("");
+                      setHighlightedClips(new Set());
                     }}
-                    onSelect={(track, id) => {
-                      closeCrop();
-                      scrollInspector();
-                      player.current?.pause();
-                      setPlaying(false);
-                      setSelectedLayer({ track, id });
-                      if (track === "segments") {
-                        setSelected(id);
-                        setSelectedText("");
-                        setTool("clip");
-                      } else if (track === "texts") {
-                        setSelectedText(id);
-                        setTool("captions");
-                      } else {
-                        setSelectedText("");
-                        setTool("clip");
-                      }
-                    }}
+                    onSelect={selectTimeline}
                     onAddAudio={() => pickAdditionalMedia("audio")}
                     onAddText={addTextLayer}
                     playing={playing}

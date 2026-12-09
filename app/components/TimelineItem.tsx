@@ -1,7 +1,7 @@
 "use client";
 import { t as uiText } from "@/lib/editor/i18n";
 import type { PointerEvent } from "react";
-import type { Document } from "@/lib/editor/model";
+import { audioSourceIndex, type Document } from "@/lib/editor/model";
 import { effectiveFades } from "@/lib/editor/motion";
 import { gestureEdit, type Track } from "@/lib/editor/timeline";
 import { ClipFrames } from "./ClipFrames";
@@ -20,6 +20,7 @@ export function TimelineItem({
   urls,
   pixels,
   selected,
+  highlighted,
   dragged,
   onBegin,
   onMove,
@@ -39,6 +40,7 @@ export function TimelineItem({
   urls: Record<string, string>;
   pixels: number;
   selected: string;
+  highlighted: boolean;
   dragged: boolean;
   onBegin: (
     e: PointerEvent<HTMLElement>,
@@ -49,7 +51,7 @@ export function TimelineItem({
   onMove: (e: PointerEvent<HTMLElement>) => void;
   onFinish: (e: PointerEvent<HTMLElement>) => void;
   onCancel: () => void;
-  onSelect: (track: Track, id: string) => void;
+  onSelect: (track: Track, id: string, selection?: "toggle" | "range") => void;
   onChange: (doc: Document) => void;
   onError: (error: unknown) => void;
 }) {
@@ -59,7 +61,8 @@ export function TimelineItem({
       role="button"
       tabIndex={0}
       aria-label={`${track === "segments" ? "Clip" : track} ${name}`}
-      className={`sequence-item ${track === "segments" ? "timeline-clip" : "layer-clip"} ${selected === id ? "selected" : ""} ${dragged ? "drag-origin" : ""}`}
+      aria-pressed={selected === id || highlighted}
+      className={`sequence-item ${track === "segments" ? "timeline-clip" : "layer-clip"} ${selected === id || highlighted ? "selected" : ""} ${dragged ? "drag-origin" : ""}`}
       style={{
         left: TRACK_HEADER + start * pixels,
         width: Math.max(3, (end - start) * pixels),
@@ -71,7 +74,7 @@ export function TimelineItem({
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          onSelect(track, id);
+          onSelect(track, id, e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : undefined);
         }
         if (e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
           e.preventDefault();
@@ -117,7 +120,7 @@ export function TimelineItem({
       {track === "audio" &&
         (() => {
           const item = doc.audio.find((x) => x.id === id)!;
-          const source = doc.sources[item.sourceIndex];
+          const source = doc.sources[audioSourceIndex(doc, item)];
           if (source.kind === "image") return null;
           const length = end - start;
           const fades = effectiveFades(item, length);

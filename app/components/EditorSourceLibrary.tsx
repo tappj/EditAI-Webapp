@@ -157,6 +157,7 @@ export function EditorSourceLibrary({
         source.libraryRole === "audio" ||
         doc.audio.some((a) => a.sourceIndex === index);
       return (
+        !source.cleanupOf &&
         (mode !== "audio" || audio) &&
         (mode !== "overlay" || source.kind !== "audio") &&
         (filter === "all" || source.kind === filter) &&

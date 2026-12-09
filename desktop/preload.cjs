@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("editaiDesktop", {
   deleteMedia: (ids) => call("media:delete", ids),
   normalizeRecording: (bytes) => call("video:normalize", bytes),
   extractAudio: (id, start, length) => call("video:audio", id, start, length),
+  cleanAudio: (id, duration) => call("video:clean-audio", id, duration),
   beginExport: (document, w, h, fps) =>
     call("video:begin", document, w, h, fps),
   exportFrame: (id, bytes) => call("video:frame", id, bytes),

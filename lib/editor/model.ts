@@ -28,6 +28,8 @@ export type Source = {
   mime: string;
   bytes?: number;
   libraryRole?: "overlay" | "audio";
+  cleanupOf?: string;
+  hasAudio?: boolean;
   primaryFootage?: true;
   transcribed?: boolean;
   speechJob?: string;
@@ -48,6 +50,7 @@ export type Appearance = MotionSettings & {
   adjustments?: Record<string, number>;
 };
 export type Segment = AudioFades & {
+  audioCleanup?: boolean;
   id: string;
   sourceIndex: number;
   start: number;
@@ -101,6 +104,7 @@ export function isCaptionLayer(layer: TextLayer) {
   return layer.kind === "caption" || !!layer.anchor;
 }
 export type Overlay = AudioFades & {
+  audioCleanup?: boolean;
   /** Free rotation in canvas degrees, in addition to the source's quarter turns. */
   rotation?: number;
   height?: number;
@@ -119,6 +123,7 @@ export type Overlay = AudioFades & {
   opacity: number;
 };
 export type AudioLayer = {
+  audioCleanup?: boolean;
   muted?: boolean;
   speed?: number;
   id: string;
@@ -216,6 +221,12 @@ export const newSegment = (i: number, duration: number): Segment => ({
 export const segmentDuration = (s: Segment) => (s.end - s.start) / s.speed;
 export const duration = (d: Document) =>
   d.segments.reduce((a, s) => a + segmentDuration(s), 0);
+export function audioSourceIndex(d: Document, clip: Segment | Overlay | AudioLayer) {
+  if (!clip.audioCleanup) return clip.sourceIndex;
+  const sourceId = d.sources[clip.sourceIndex]?.id;
+  const cleaned = d.sources.findIndex((source) => source.cleanupOf === sourceId);
+  return cleaned < 0 ? clip.sourceIndex : cleaned;
+}
 export function atTime(d: Document, t: number) {
   let cursor = 0;
   for (let i = 0; i < d.segments.length; i++) {
@@ -246,7 +257,16 @@ export function validate(d: Document) {
     d.audio.length > 100
   )
     throw Error("This project exceeds the editor limits.");
+  const cleanedSources = new Set<string>();
   for (const source of d.sources) {
+    if (source.cleanupOf !== undefined) {
+      const original = d.sources.find((entry) => entry.id === source.cleanupOf);
+      if (!original || original.cleanupOf !== undefined || original.kind === "image" ||
+          source.kind !== "audio" || source.duration !== original.duration ||
+          cleanedSources.has(source.cleanupOf))
+        throw Error("Invalid cleaned audio source.");
+      cleanedSources.add(source.cleanupOf);
+    }
     const progress = source.speechAlignment;
     if (
       progress &&
@@ -258,6 +278,13 @@ export function validate(d: Document) {
           Math.abs(progress.until - source.duration) > 0.00001))
     )
       throw Error("Invalid speech recovery state.");
+  }
+  for (const clip of [...d.segments, ...d.overlays, ...d.audio]) {
+    const source = d.sources[clip.sourceIndex];
+    if (source?.cleanupOf !== undefined || (clip.audioCleanup !== undefined &&
+        (typeof clip.audioCleanup !== "boolean" ||
+          (clip.audioCleanup && !cleanedSources.has(source?.id)))))
+      throw Error("Invalid clip audio cleanup.");
   }
   const ids = new Set();
   if (
@@ -1152,6 +1179,7 @@ export function makeOverlay(d: Document, id: string, time: number) {
   out.overlays.push({
     id: clip.id,
     sourceIndex: clip.sourceIndex,
+    audioCleanup: clip.audioCleanup,
     sourceStart: clip.start,
     start,
     end: Math.min(len, start + segmentDuration(clip)),

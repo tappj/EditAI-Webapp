@@ -845,5 +845,11 @@
   "Dictate message": "语音输入消息",
   "Stop dictation": "停止语音输入",
   "Transcribing voice": "正在转写语音",
-  "No speech detected in this recording.": "此录音中未检测到语音。"
+  "No speech detected in this recording.": "此录音中未检测到语音。",
+  "Cleanup audio": "清理音频",
+  "Cleaning audio": "正在清理音频",
+  "Audio cleaned.": "音频已清理。",
+  "Audio cleaned. Clips without audio were skipped.": "音频已清理。已跳过无音频的片段。",
+  "This clip’s audio could not be cleaned.": "无法清理此片段的音频。",
+  "The edit changed while cleaning audio. Try again.": "清理音频期间编辑内容发生了变化。请重试。"
 }

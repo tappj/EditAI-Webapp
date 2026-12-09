@@ -158,6 +158,7 @@ await test("native media and real FFmpeg pipeline", async (t) => {
           native.audio(silentId, 0, 1),
           /^Error: No audio detected\.$/,
         );
+        assert.equal(await native.cleanAudio(silentId, 4), null);
         store.remove([silentId]);
       },
     );
@@ -166,6 +167,38 @@ await test("native media and real FFmpeg pipeline", async (t) => {
       assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
       assert.ok(bytes.length > 63000 && bytes.length < 65000);
       assert.ok(bytes.some((n) => n > 128));
+    });
+    await t.test("native cleanup reduces background rumble and exports the cleaned sound", async () => {
+      const noisy = join(directory, "noisy.mp4");
+      await runBinary(ffmpeg, [
+        "-v", "error", "-i", source, "-f", "lavfi", "-i",
+        "aevalsrc=0.2*sin(2*PI*440*t)+0.05*sin(2*PI*32*t):s=48000:d=4",
+        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", noisy,
+      ]);
+      const noisyId = randomUUID(), cleanId = randomUUID();
+      await store.importFile(noisyId, noisy, "video/mp4");
+      const cleaned = await native.cleanAudio(noisyId, 4);
+      assert.ok(cleaned?.byteLength);
+      await store.save(cleanId, cleaned, "audio/mp4");
+      const edit = newDocument();
+      edit.sources = [
+        { ...doc.sources[0], id: noisyId },
+        { ...doc.sources[0], id: cleanId, kind: "audio", mime: "audio/mp4", cleanupOf: noisyId },
+      ];
+      edit.segments = [{ ...newSegment(0, 4), audioCleanup: true }];
+      const job = await native.begin(edit, 320, 180, 30);
+      assert.equal(job.mode, "native");
+      await native.finish(job.id);
+      async function level(file, hz) {
+        const { error } = await runBinary(ffmpeg, [
+          "-hide_banner", "-i", file, "-vn", "-af",
+          `bandpass=f=${hz}:width_type=h:w=5,volumedetect`, "-f", "null", "-",
+        ]);
+        return Number(/mean_volume: ([-\d.]+) dB/.exec(error)?.[1]);
+      }
+      assert.ok(await level(destination, 32) < await level(noisy, 32) - 8);
+      assert.ok(await level(destination, 440) > await level(noisy, 440) - 3);
+      await rm(destination);
     });
     await t.test(
       "localized reference speed beats render real source audio and restore surrounding rates",

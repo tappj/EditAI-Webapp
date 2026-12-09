@@ -845,5 +845,11 @@
   "Dictate message": "메시지 음성 입력",
   "Stop dictation": "음성 입력 중지",
   "Transcribing voice": "음성을 텍스트로 변환 중",
-  "No speech detected in this recording.": "이 녹음에서 음성이 감지되지 않았습니다."
+  "No speech detected in this recording.": "이 녹음에서 음성이 감지되지 않았습니다.",
+  "Cleanup audio": "오디오 정리",
+  "Cleaning audio": "오디오 정리 중",
+  "Audio cleaned.": "오디오를 정리했습니다.",
+  "Audio cleaned. Clips without audio were skipped.": "오디오를 정리했습니다. 오디오가 없는 클립은 건너뛰었습니다.",
+  "This clip’s audio could not be cleaned.": "이 클립의 오디오를 정리할 수 없습니다.",
+  "The edit changed while cleaning audio. Try again.": "오디오를 정리하는 동안 편집 내용이 변경되었습니다. 다시 시도하세요."
 }

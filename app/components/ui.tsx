@@ -35,11 +35,13 @@ export function IconButton({
   onClick,
   label,
   disabled = false,
+  pressed,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
   label: string;
   disabled?: boolean;
+  pressed?: boolean;
 }) {
   const tooltipRef = useRef<HTMLSpanElement>(null);
   const [tooltip, setTooltip] = useState<{
@@ -77,6 +79,7 @@ export function IconButton({
         type="button"
         className="icon-button"
         aria-label={uiText(label)}
+        aria-pressed={pressed}
         title={tooltip ? undefined : label}
         onClick={() => {
           setTooltip(null);

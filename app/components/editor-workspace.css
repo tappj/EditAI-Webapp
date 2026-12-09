@@ -1821,6 +1821,10 @@
 .is-editor .timeline-edit-actions {
   margin-left: auto;
 }
+.is-editor .timeline-edit-actions .icon-button[aria-pressed="true"] {
+  color: var(--accent-strong, var(--ink));
+  background: var(--surface);
+}
 .is-editor .timeline-history {
   display: flex;
   align-items: center;

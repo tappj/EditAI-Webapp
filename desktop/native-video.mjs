@@ -1,4 +1,6 @@
 import { effectiveFades } from "../lib/editor/motion.ts";
+import { audioSourceIndex } from "../lib/editor/model.ts";
+import { cleanAudioOutput } from "../lib/editor/audio-cleanup.ts";
 import { spawn } from "node:child_process";
 import {
   mkdtemp,
@@ -7,6 +9,7 @@ import {
   unlink,
   rename,
   copyFile,
+  rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +54,26 @@ export class NativeVideo {
   constructor({ ffmpeg, ffprobe, store, chooseDestination }) {
     Object.assign(this, { ffmpeg, ffprobe, store, chooseDestination });
     this.jobs = new Map();
+  }
+  async cleanAudio(id, duration) {
+    const args = cleanAudioOutput(duration);
+    const input = this.store.path(id);
+    const probe = await runBinary(this.ffprobe, [
+      "-v", "error", ...localInput, "-select_streams", "a:0",
+      "-show_entries", "stream=index", "-of", "json", input,
+    ]);
+    if (!JSON.parse(probe.output).streams?.length) return null;
+    const directory = await mkdtemp(join(tmpdir(), "editai-clean-audio-"));
+    const output = join(directory, "clean.m4a");
+    try {
+      await runBinary(this.ffmpeg, [
+        "-v", "error", ...localInput, "-i", input, ...args, output,
+      ]);
+      const bytes = await readFile(output);
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
   async audio(id, start, length) {
     if (
@@ -389,11 +412,11 @@ export class NativeVideo {
     }
     const paths = [
         ...new Set([
-          ...job.document.segments.map((s) => s.sourceIndex),
-          ...job.document.audio.map((a) => a.sourceIndex),
+          ...job.document.segments.map((s) => audioSourceIndex(job.document, s)),
+          ...job.document.audio.map((a) => audioSourceIndex(job.document, a)),
           ...job.document.overlays
             .filter((o) => (o.volume ?? 0) > 0)
-            .map((o) => o.sourceIndex),
+            .map((o) => audioSourceIndex(job.document, o)),
         ]),
       ],
       inputs = [],
@@ -459,7 +482,7 @@ export class NativeVideo {
     };
     for (const segment of job.document.segments) {
       add(
-        segment.sourceIndex,
+        audioSourceIndex(job.document, segment),
         segment.start,
         segment.end - segment.start,
         segment.speed,
@@ -475,7 +498,7 @@ export class NativeVideo {
       ...job.document.overlays.filter((o) => (o.volume ?? 0) > 0),
     ])
       add(
-        audio.sourceIndex,
+        audioSourceIndex(job.document, audio),
         audio.sourceStart,
         (audio.end - audio.start) * (audio.speed ?? 1),
         audio.speed ?? 1,

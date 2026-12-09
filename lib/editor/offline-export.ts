@@ -12,7 +12,7 @@ import {
 } from "mediabunny";
 import type { Player } from "./media";
 import { ffmpeg, cancelFFmpeg } from "./media";
-import { atTime, duration } from "./model";
+import { atTime, audioSourceIndex, duration } from "./model";
 import { effectiveFades } from "./motion";
 
 // Export owns its decoders and frame clock. Playback, speaker devices and rAF
@@ -53,8 +53,8 @@ export async function offlineExport(
     await player.init();
     await document.fonts.ready;
     const indexes = new Set(
-      [...player.doc.segments, ...player.doc.audio, ...player.doc.overlays].map(
-        (x) => x.sourceIndex,
+      [...player.doc.segments, ...player.doc.audio, ...player.doc.overlays].flatMap(
+        (clip) => [clip.sourceIndex, audioSourceIndex(player.doc, clip)],
       ),
     );
     const audioIndexes = new Set<number>();
@@ -160,7 +160,7 @@ export async function offlineExport(
     let cursor = 0;
     for (const s of player.doc.segments) {
       layers.push({
-        index: s.sourceIndex,
+        index: audioSourceIndex(player.doc, s),
         start: s.start,
         length: s.end - s.start,
         speed: s.speed,
@@ -173,7 +173,7 @@ export async function offlineExport(
     }
     for (const a of [...player.doc.audio, ...player.doc.overlays])
       layers.push({
-        index: a.sourceIndex,
+        index: audioSourceIndex(player.doc, a),
         start: a.sourceStart,
         length: (a.end - a.start) * (a.speed ?? 1),
         speed: a.speed ?? 1,

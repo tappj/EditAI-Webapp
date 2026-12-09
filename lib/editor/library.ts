@@ -6,7 +6,7 @@ export function reusableSources(doc: Document, role: ReusableMediaRole) {
   const main = new Set(doc.segments.map(({ sourceIndex }) => sourceIndex));
   const layers = new Set((role === "audio" ? doc.audio : doc.overlays).map(({ sourceIndex }) => sourceIndex));
   return doc.sources.filter((source, index) => {
-    if (source.primaryFootage || (main.has(index) && !source.libraryRole)) return false;
+    if (source.cleanupOf || source.primaryFootage || (main.has(index) && !source.libraryRole)) return false;
     if (role === "overlay" && source.kind === "audio") return false;
     if (role === "audio" && source.kind === "image") return false;
     // A legacy video with no import role may be original footage moved to an
@@ -120,6 +120,9 @@ export function removeUnusedSource(doc: Document, index: number) {
     throw Error("Media not found.");
   if (sourceIsUsed(doc, index))
     throw Error("Remove this media's timeline clips first.");
+  const cleanup = doc.sources.findIndex((source) => source.cleanupOf === doc.sources[index].id);
+  if (cleanup >= 0)
+    return removeUnusedSource(removeUnusedSource(doc, cleanup), index - Number(cleanup < index));
   const next = structuredClone(doc);
   next.sources.splice(index, 1);
   for (const item of [...next.segments, ...next.overlays, ...next.audio])

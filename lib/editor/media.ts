@@ -5,7 +5,8 @@ import { audioEnvelope, motionAt, cameraZoomAt } from "./motion";
 import { desktop, isNative, type MediaResource } from "./desktop";
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import type { Document, Source, TextLayer } from "./model";
-import { atTime, duration, cssFilter, textTiming, appearance } from "./model";
+import { atTime, audioSourceIndex, duration, cssFilter, textTiming, appearance } from "./model";
+import { CLEAN_AUDIO_MIME, cleanAudioOutput } from "./audio-cleanup";
 import { ColorRenderer } from "./color";
 let instance: FFmpeg | undefined;
 let loading: Promise<FFmpeg> | undefined;
@@ -67,6 +68,40 @@ export function cancelFFmpeg() {
   instance?.terminate();
   instance = undefined;
   loading = undefined;
+}
+export async function cleanAudio(media: MediaResource, duration: number, signal?: AbortSignal) {
+  if (isNative(media)) {
+    const result = await desktop()!.cleanAudio(media.id, duration);
+    signal?.throwIfAborted();
+    return result ? new Blob([result], { type: CLEAN_AUDIO_MIME }) : null;
+  }
+  const args = cleanAudioOutput(duration);
+  const engine = await ffmpeg();
+  const input = "cleanup-" + crypto.randomUUID();
+  const output = input + ".m4a";
+  let missingAudio = false;
+  const observe = ({ message }: { message: string }) => {
+    if (/matches no streams|does not contain any stream/i.test(message))
+      missingAudio = true;
+  };
+  engine.on("log", observe);
+  try {
+    const bytes = new Uint8Array(await media.arrayBuffer());
+    signal?.throwIfAborted();
+    await engine.writeFile(input, bytes);
+    const status = await engine.exec(["-i", input, ...args, output]);
+    signal?.throwIfAborted();
+    if (status !== 0) {
+      if (missingAudio) return null;
+      throw Error("This clip’s audio could not be cleaned.");
+    }
+    return new Blob([new Uint8Array(await engine.readFile(output) as Uint8Array)],
+      { type: CLEAN_AUDIO_MIME });
+  } finally {
+    engine.off("log", observe);
+    await engine.deleteFile(input).catch(() => {});
+    await engine.deleteFile(output).catch(() => {});
+  }
 }
 export async function extractAudio(
   blob: MediaResource,
@@ -449,6 +484,9 @@ export class Player {
   }
   async init() {
     if (this.disposed) return;
+    const cleanMain = new Set(this.doc.segments.filter((clip) => clip.audioCleanup)
+      .map((clip) => audioSourceIndex(this.doc, clip)));
+    const layers = [...this.doc.overlays, ...this.doc.audio];
     const media = [
       ...this.doc.sources
         .map((s, i) => ({
@@ -456,9 +494,17 @@ export class Player {
           source: s,
         }))
         .filter((item) => item.source.kind === "image"),
-      ...[...this.doc.overlays, ...this.doc.audio].map((l) => ({
+      ...layers.map((l) => ({
         key: l.id,
         source: this.doc.sources[l.sourceIndex],
+      })),
+      ...[...cleanMain].map((index) => ({
+        key: "clean-main:" + this.doc.sources[index].id,
+        source: this.doc.sources[index],
+      })),
+      ...layers.filter((clip) => clip.audioCleanup).map((clip) => ({
+        key: "clean:" + clip.id + ":" + this.doc.sources[audioSourceIndex(this.doc, clip)].id,
+        source: this.doc.sources[audioSourceIndex(this.doc, clip)],
       })),
     ];
     for (const { key: i, source: s } of media) {
@@ -669,11 +715,18 @@ export class Player {
       number | string,
       { t: number; speed: number; volume: number }
     >();
+    function playSound(key: number | string, cleaned: string | undefined, sound: {
+      t: number; speed: number; volume: number;
+    }) {
+      if (cleaned) active.set(cleaned, sound);
+      active.set(key, cleaned ? { ...sound, volume: 0 } : sound);
+    }
     if (at)
-      active.set(
+      playSound(
         this.doc.sources[at.segment.sourceIndex].kind === "video"
           ? "main:" + (at.index % 3)
           : at.segment.sourceIndex,
+        at.segment.audioCleanup ? "clean-main:" + this.doc.sources[audioSourceIndex(this.doc, at.segment)].id : undefined,
         {
           t: at.sourceTime,
           speed: at.segment.speed,
@@ -689,7 +742,7 @@ export class Player {
     for (const a of this.doc.audio) {
       if (this.time >= a.start && this.time < a.end) {
         const fade = audioEnvelope(a, this.time - a.start, a.end - a.start);
-        active.set(a.id, {
+        playSound(a.id, a.audioCleanup ? "clean:" + a.id + ":" + this.doc.sources[audioSourceIndex(this.doc, a)].id : undefined, {
           t: a.sourceStart + (this.time - a.start) * (a.speed ?? 1),
           speed: a.speed ?? 1,
           volume: a.muted ? 0 : a.volume * Math.max(0, fade),
@@ -698,7 +751,7 @@ export class Player {
     }
     for (const o of this.doc.overlays) {
       if (this.time >= o.start && this.time < o.end)
-        active.set(o.id, {
+        playSound(o.id, o.audioCleanup ? "clean:" + o.id + ":" + this.doc.sources[audioSourceIndex(this.doc, o)].id : undefined, {
           t: o.sourceStart + (this.time - o.start) * (o.speed ?? 1),
           speed: o.speed ?? 1,
           volume:

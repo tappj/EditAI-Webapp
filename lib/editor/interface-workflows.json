@@ -36,5 +36,11 @@
   "Dictate message",
   "Stop dictation",
   "Transcribing voice",
-  "No speech detected in this recording."
+  "No speech detected in this recording.",
+  "Cleanup audio",
+  "Cleaning audio",
+  "Audio cleaned.",
+  "Audio cleaned. Clips without audio were skipped.",
+  "This clip’s audio could not be cleaned.",
+  "The edit changed while cleaning audio. Try again."
 ]

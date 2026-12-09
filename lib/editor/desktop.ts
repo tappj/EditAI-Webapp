@@ -21,6 +21,7 @@ export type DesktopBridge = {
   getMedia(id: string): Promise<NativeMedia | null>;
   deleteMedia(ids: string[]): Promise<void>;
   extractAudio(id: string, start: number, length: number): Promise<ArrayBuffer>;
+  cleanAudio(id: string, duration: number): Promise<ArrayBuffer | null>;
   normalizeRecording(bytes: ArrayBuffer): Promise<ArrayBuffer>;
   beginExport(
     document: Document,

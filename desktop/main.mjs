@@ -503,6 +503,7 @@ async function startDesktop() {
     expose("video:audio", (id, start, length) =>
       video.audio(id, start, length),
     );
+    expose("video:clean-audio", (id, duration) => video.cleanAudio(id, duration));
     expose("video:begin", (document, w, h, fps) => {
       validate(document);
       return video.begin(document, w, h, fps);

@@ -41,8 +41,9 @@ type Props = {
   doc: Document;
   playhead: number;
   selected: string;
+  highlighted: ReadonlySet<string>;
   onSeek: (time: number) => void;
-  onSelect: (track: Track, id: string) => void;
+  onSelect: (track: Track, id: string, selection?: "toggle" | "range") => void;
   onDeselect: () => void;
   onChange: (doc: Document) => void;
   onAdd: () => void;
@@ -59,6 +60,7 @@ export function EditorTimeline({
   doc,
   playhead,
   selected,
+  highlighted,
   onSeek,
   onSelect,
   onDeselect,
@@ -338,6 +340,11 @@ export function EditorTimeline({
   ) {
     if (e.button !== 0) return;
     e.stopPropagation();
+    if (mode === "move" && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      onSelect(track, id, e.shiftKey ? "range" : "toggle");
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     onSelect(track, id);
     if (mode === "move") seek(e);
@@ -506,6 +513,7 @@ export function EditorTimeline({
         urls={urls}
         pixels={pixels}
         selected={selected}
+        highlighted={highlighted.has(id)}
         dragged={dragView?.id === id}
         onBegin={begin}
         onMove={move}

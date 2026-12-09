@@ -647,7 +647,7 @@ try {
         .evaluateAll((buttons) =>
           buttons.map((button) => button.getAttribute("aria-label")),
         ),
-    ).toEqual(["Split", "Overlay", "Crop", "Duplicate", "Delete"]);
+    ).toEqual(["Split", "Overlay", "Crop", "Duplicate", "Cleanup audio", "Delete"]);
     await page.getByRole("button", { name: "Clip", exact: true }).click();
     await expect(
       page.getByRole("spinbutton", { name: "Fade in value", exact: true }),

@@ -845,5 +845,11 @@
   "Dictate message": "メッセージを音声入力",
   "Stop dictation": "音声入力を停止",
   "Transcribing voice": "音声を書き起こしています",
-  "No speech detected in this recording.": "この録音では発話が検出されませんでした。"
+  "No speech detected in this recording.": "この録音では発話が検出されませんでした。",
+  "Cleanup audio": "音声をクリーニング",
+  "Cleaning audio": "音声をクリーニング中",
+  "Audio cleaned.": "音声をクリーニングしました。",
+  "Audio cleaned. Clips without audio were skipped.": "音声をクリーニングしました。音声のないクリップはスキップしました。",
+  "This clip’s audio could not be cleaned.": "このクリップの音声をクリーニングできませんでした。",
+  "The edit changed while cleaning audio. Try again.": "音声のクリーニング中に編集内容が変わりました。もう一度お試しください。"
 }

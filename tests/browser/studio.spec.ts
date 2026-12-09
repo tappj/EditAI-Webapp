@@ -4394,6 +4394,74 @@ test("selected inspector tabs, filter previews, safe section scrolling, slider r
   });
 });
 
+test("audio cleanup processes selected clips together and exports only the selected changes", async ({ page }, testInfo) => {
+  await authenticated(page);
+  let saved: any;
+  let backups = 0;
+  await page.route("**/api/projects", async (route) => {
+    if (route.request().method() === "POST") saved = route.request().postDataJSON().document;
+    await route.fulfill({ json: route.request().method() === "GET" ? { projects: [] } : { ok: true } });
+  });
+  await page.route("**/api/assets/*", (route) => {
+    if (route.request().headers()["content-type"] === "audio/mp4") backups++;
+    return route.fulfill({ status: 200, json: { ok: true } });
+  });
+  await openStudio(page);
+  const input = testInfo.outputPath("noisy.mp4");
+  execFileSync("ffmpeg", [
+    "-v", "error", "-i", "outputs/fixture.mp4", "-f", "lavfi", "-i",
+    "aevalsrc=0.2*sin(2*PI*440*t)+0.05*sin(2*PI*32*t):s=48000:d=4",
+    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", input,
+  ]);
+  await page.locator("input[type=file]").first().setInputFiles(input);
+  await sendUploadWithoutAutomaticEdits(page);
+  await page.getByLabel("Timeline playhead").fill("2");
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+
+  const clips = page.locator(".main-row .timeline-clip");
+  await expect(clips).toHaveCount(2);
+  await clips.first().click();
+  await clips.last().click({ modifiers: ["Shift"] });
+  await expect(page.locator(".main-row .timeline-clip.selected")).toHaveCount(2);
+  const cleanup = page.getByRole("button", { name: "Cleanup audio", exact: true });
+  await cleanup.click();
+  await expect(cleanup).toHaveAttribute("aria-pressed", "true", { timeout: 60000 });
+  await expect.poll(() => saved?.segments?.map((clip: any) => clip.audioCleanup)).toEqual([true, true]);
+  await expect.poll(() => backups).toBe(1);
+  expect(saved.sources).toHaveLength(2);
+  expect(saved.sources[1].cleanupOf).toBe(saved.sources[0].id);
+  await expect(page.locator('audio[src^="blob:"]')).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(cleanup).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(cleanup).toHaveAttribute("aria-pressed", "true");
+  await cleanup.click();
+  await expect(cleanup).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => saved?.segments?.every((clip: any) => !clip.audioCleanup)).toBe(true);
+  await clips.last().click({ modifiers: ["Control"] });
+  await expect(page.locator(".main-row .timeline-clip.selected")).toHaveCount(1);
+  await cleanup.click();
+  await expect.poll(() => saved?.segments?.map((clip: any) => clip.audioCleanup ?? false)).toEqual([true, false]);
+  expect(backups).toBe(1);
+
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const download = page.waitForEvent("download", { timeout: 60000 });
+  await page.getByRole("button", { name: "Export video", exact: true }).click();
+  const output = testInfo.outputPath("cleaned-export.mp4");
+  await (await download).saveAs(output);
+  function meanVolume(start: string, hz: number) {
+    const result = spawnSync("ffmpeg", [
+      "-hide_banner", "-ss", start, "-i", output, "-t", "1", "-vn",
+      "-af", `bandpass=f=${hz}:width_type=h:w=5,volumedetect`, "-f", "null", "-",
+    ], { encoding: "utf8" });
+    expect(result.status).toBe(0);
+    return Number(/mean_volume: ([-\d.]+) dB/.exec(result.stderr)?.[1]);
+  }
+  expect(meanVolume("0.5", 32)).toBeLessThan(meanVolume("2.5", 32) - 8);
+  expect(meanVolume("0.5", 440)).toBeGreaterThan(meanVolume("2.5", 440) - 3);
+});
+
 test("timeline toolbar, centered rename and inline microphone recording preserve real audio and current edits", async ({
   page,
 }) => {

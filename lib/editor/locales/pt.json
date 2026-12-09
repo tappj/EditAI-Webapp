@@ -845,5 +845,11 @@
   "Dictate message": "Ditar mensagem",
   "Stop dictation": "Parar ditado",
   "Transcribing voice": "Transcrevendo a voz",
-  "No speech detected in this recording.": "Nenhuma fala foi detectada nesta gravação."
+  "No speech detected in this recording.": "Nenhuma fala foi detectada nesta gravação.",
+  "Cleanup audio": "Limpar áudio",
+  "Cleaning audio": "Limpando áudio",
+  "Audio cleaned.": "Áudio limpo.",
+  "Audio cleaned. Clips without audio were skipped.": "Áudio limpo. Os clipes sem áudio foram ignorados.",
+  "This clip’s audio could not be cleaned.": "Não foi possível limpar o áudio deste clipe.",
+  "The edit changed while cleaning audio. Try again.": "A edição mudou durante a limpeza do áudio. Tente novamente."
 }

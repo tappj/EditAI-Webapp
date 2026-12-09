@@ -4595,3 +4595,14 @@ the release changes merged in GitHub PR #4. The dictation tests used generated
 audio and fixture speech results for interim text and the two configured provider
 routes. They did not measure live provider turnaround or physical microphone
 behavior.
+
+## December 8, 2026 — Timeline audio cleanup
+
+GitHub PR #6 and Sites version 217 added reversible audio cleanup for selected
+timeline clips. Preview and exports use the generated audio while the original
+source remains available. Typecheck, the web and desktop builds, 184 unit tests,
+and 44 desktop tests passed. The Chromium and WebKit acceptance cases passed
+locally and on the live site with fixture authentication and real FFmpeg export.
+The test used a synthetic low-frequency rumble and a separate higher-frequency
+tone to check that only the selected portion was cleaned and the higher tone
+remained audible.

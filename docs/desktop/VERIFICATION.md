@@ -960,3 +960,16 @@ release used the separately verified Developer ID ZIP and notarized DMG.
 
 The guarded publisher released v1.0.3 with the signed DMG, update ZIP,
 blockmap, updater manifest, corresponding FFmpeg source and SHA-256 checksums.
+
+## December 8, 2026 — EditAI 1.0.4
+
+GitHub Actions run 48234404332 assembled the branded DMG from the exact
+Developer ID-signed and notarized ZIP. Apple separately accepted the installer.
+The ad-hoc PR CI bundle hit the existing strict resource-seal error. The
+development-branch macOS job and both Windows jobs passed.
+
+Gatekeeper and the installed app matched the verified archive. The installed
+app passed genuine session and MP4 export checks. The cleanup UI test exercised
+the real native processor, managed preview audio, and Undo on generated media.
+The native export test confirmed reduced rumble and preservation of the higher
+test tone in the exported file.

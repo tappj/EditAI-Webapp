@@ -169,7 +169,7 @@ test("Publik speech recovery, ten-project batch quota isolation, and account del
     ).get();
     assert.equal(refinements.total, 1);
     assert.equal(metered.total + refinements.total, calls, "cache hits and rejected inputs do not consume recognition allowance");
-    store.database.prepare("UPDATE limits SET count=30 WHERE id LIKE 'speech-refinement:%'").run();
+    store.database.prepare("UPDATE limits SET count=350 WHERE id LIKE 'speech-refinement:%'").run();
     const capped = await request("ai/transcribe", focused(31.247));
     assert.equal(capped.status, 429);
     assert.ok((await capped.json()).retryAt > Date.now());
@@ -198,8 +198,8 @@ test("Publik speech recovery, ten-project batch quota isolation, and account del
     const seedLimit = store.database.prepare("INSERT OR REPLACE INTO limits VALUES (?,?,?)");
     const hour = Math.floor(Date.now() / 3600000);
     const regularLimits = {
-      "audio-upload": 20, transcription: 20, "speech-recognition": 30,
-      "speech-refinement": 30, "ai-generation": 30, upload: 60,
+      "audio-upload": 120, transcription: 120, "speech-recognition": 1200,
+      "speech-refinement": 350, "ai-generation": 30, upload: 60,
     };
     for (const [name, max] of Object.entries(regularLimits))
       seedLimit.run(name + ":" + owner + ":" + hour, max, (hour + 1) * 3600);

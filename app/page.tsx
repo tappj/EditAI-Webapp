@@ -18,7 +18,8 @@ import { trackSave } from "@/lib/editor/save-activity";
 import { AutosaveStatus } from "./components/AutosaveStatus";
 import { referenceCaptionPhrases } from "@/lib/editor/caption-phrases";
 import { firstCutProgress } from "@/lib/editor/job-progress";
-import { briefChatMessage } from "@/lib/editor/chat-display";
+import { briefChatMessage, chatClarificationLines } from "@/lib/editor/chat-display";
+import { orderRecordings } from "@/lib/editor/recording-order";
 import type { VideoAnalysis } from "@/lib/editor/tool-pdf";
 import {
   normalizeTranscript,
@@ -493,6 +494,7 @@ export default function App({
     [renameTitle, setRenameTitle] = useState(""),
     [renameSaving, setRenameSaving] = useState(false),
     [renameError, setRenameError] = useState("");
+  const promptField = useRef<HTMLTextAreaElement>(null);
   const promptRecall = useRef<{ index: number; draft: string } | null>(null);
   const promptCaretFrame = useRef<number | null>(null);
   function cancelPromptCaret() {
@@ -1053,7 +1055,11 @@ export default function App({
     };
   }, [privacy, exportOpen, helpOpen, aiBusy, firstCut, chatWorking]);
   const fail = useCallback((e: any) => {
-    setError(typeof e?.message === "string" && !(e instanceof Error) ? e.message : errorMessage(e));
+    const message = typeof e?.message === "string" && !(e instanceof Error) ? e.message : errorMessage(e);
+    if (e?.status === 429 && Number.isFinite(e.retryAt) && e.retryAt > Date.now()) {
+      const reset = new Date(e.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      setError(message + " " + uiText("Try again after {0}.", { 0: reset }));
+    } else setError(message);
     setErrorURL(typeof e?.url === "string" ? e.url : "");
   }, []);
   useEffect(() => {
@@ -2121,6 +2127,7 @@ export default function App({
     let prepared: UploadDraft | null = null;
     await run("Importing your footage", async () => {
       if (files.length > 50) throw Error("Choose up to 50 files.");
+      files = await orderRecordings(files);
       const d = newDocument(),
         next = { ...urlsRef.current };
       const media: { id: string; file: File; mime: string }[] = [];
@@ -2603,7 +2610,7 @@ export default function App({
       const imported: { source: Source; file: File; url: string }[] = [];
       const startBytes = projectMediaBytes(doc.sources);
       let addedBytes = 0;
-      for (const f of files) {
+      for (const f of await orderRecordings(files)) {
         activeSignal?.throwIfAborted();
         const source = await probe(f);
         addedBytes += source.bytes ?? 0;
@@ -3462,12 +3469,12 @@ export default function App({
     signal.throwIfAborted();
     addDictation(line);
   }
-  async function sendChat() {
-    if (!doc || (!draftPrompt.trim() && !reference) || operationActive.current)
+  async function sendChat(choice?: string) {
+    if (!doc || (!choice && !draftPrompt.trim() && !reference) || operationActive.current)
       return;
     const initiatingProject = projectRef.current;
     if (!initiatingProject) return;
-    const draft = draftPrompt;
+    const draft = choice ?? draftPrompt;
     const message = draft.trim() || "Match this reference’s style";
     const requestPrompt = draft.trim() || defaultReferenceRequest;
     if (requestPrompt.length > 2000) {
@@ -3481,7 +3488,7 @@ export default function App({
         if (cropping) closeCrop();
         promptRecall.current = null;
         stopDictation();
-        setPrompt("");
+        setPrompt(choice ? draftPrompt : "");
         setMessages((m) => [...m, outgoing]);
         try {
           const replyLanguage = validLanguage(language)
@@ -3677,7 +3684,7 @@ export default function App({
           setMessages((m) => [...m, { role: "assistant", text: reply.message }]);
         } catch (error) {
           setMessages((m) => m.filter((entry) => entry !== outgoing));
-          setPrompt((value) => value || draft);
+          if (!choice) setPrompt((value) => value || draft);
           throw error;
         }
       },
@@ -4751,33 +4758,52 @@ export default function App({
                           role="log"
                           aria-label={uiText("Eva conversation")}
                         >
-                          {messages.map((m, i) => (
-                            <div
-                              key={i}
-                              className={"chat-message-row " + m.role}
-                              role="group"
-                              aria-label={
-                                m.role === "user" ? uiText("You") : "EditAI"
-                              }
-                            >
-                              {m.role === "assistant" ? (
-                                <EditAIMascot size={42} />
-                              ) : (
-                                <ProfileAvatar
-                                  name={
-                                    profileName || session.profile.handle || ""
-                                  }
-                                  photo={avatar}
-                                  preset={avatarPreset}
-                                />
-                              )}
-                              <div className={"message " + m.role}>
-                                {m.role === "assistant"
-                                  ? briefChatMessage(m.text)
-                                  : m.text}
+                          {messages.map((m, i) => {
+                            const clarification = m.role === "assistant" && i === messages.length - 1
+                              ? chatClarificationLines(m.text) : undefined;
+                            return (
+                              <div
+                                key={i}
+                                className={"chat-message-row " + m.role}
+                                role="group"
+                                aria-label={
+                                  m.role === "user" ? uiText("You") : "EditAI"
+                                }
+                              >
+                                {m.role === "assistant" ? (
+                                  <EditAIMascot size={42} />
+                                ) : (
+                                  <ProfileAvatar
+                                    name={
+                                      profileName || session.profile.handle || ""
+                                    }
+                                    photo={avatar}
+                                    preset={avatarPreset}
+                                  />
+                                )}
+                                <div className={"message " + m.role}>
+                                  {clarification ? (
+                                    <>
+                                      <div>{clarification[0]}</div>
+                                      <div className="eva-choices" role="group" aria-label={uiText("Reply to Eva")}>
+                                        {clarification.slice(1).map((choice) => (
+                                          <button key={choice} type="button" disabled={!!busy}
+                                            onClick={() => void sendChat(choice)}>
+                                            <span className="eva-choice-letter">{choice[0]}</span>
+                                            <span>{choice.slice(3)}</span>
+                                          </button>
+                                        ))}
+                                        <button className="eva-choice-other" type="button" disabled={!!busy}
+                                          onClick={() => promptField.current?.focus()}>
+                                          {uiText("Other")}
+                                        </button>
+                                      </div>
+                                    </>
+                                  ) : m.role === "assistant" ? briefChatMessage(m.text) : m.text}
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                           {chatWorking && (
                             <div className="chat-message-row assistant typing-row">
                               <EditAIMascot working size={48} />
@@ -4851,6 +4877,7 @@ export default function App({
                           }}
                         >
                           <textarea
+                            ref={promptField}
                             aria-label={uiText("Message EditAI")}
                             placeholder={uiText("Make it yours…")}
                             value={draftPrompt}
@@ -6100,7 +6127,8 @@ export default function App({
                         if (groups[n].length > 50)
                           throw Error("Choose at most 50 clips per project.");
                         const d = newDocument();
-                        for (const f of groups[n]) {
+                        const ordered = await orderRecordings(groups[n]);
+                        for (const f of ordered) {
                           activeSignal?.throwIfAborted();
                           const source = await probe(f);
                           if (source.kind !== "video")
@@ -6124,7 +6152,7 @@ export default function App({
                         const p: Project = {
                           id: crypto.randomUUID(),
                           title:
-                            `Batch ${n + 1} — ${groups[n][0].name.replace(/\.[^.]+$/, "")}`.slice(
+                            `Batch ${n + 1} — ${ordered[0].name.replace(/\.[^.]+$/, "")}`.slice(
                               0,
                               140,
                             ),

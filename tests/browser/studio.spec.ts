@@ -4468,6 +4468,78 @@ test("GIFs animate after a library drop and media overlays snap to the canvas ce
   await snapOverlay();
 });
 
+test("recording order reaches the timeline and Eva clarification buttons send immediately", async ({ page }, testInfo) => {
+  const late = testInfo.outputPath("later-recording.mp4");
+  const early = testInfo.outputPath("earlier-recording.mp4");
+  for (const [path, date, duration] of [
+    [late, "2026-01-02T12:00:00Z", "3"],
+    [early, "2026-01-01T12:00:00Z", "1"],
+  ]) {
+    execFileSync("ffmpeg", [
+      "-v", "error", "-i", "outputs/fixture.mp4", "-t", duration,
+      "-c", "copy", "-metadata", "creation_time=" + date, path,
+    ]);
+  }
+  await authenticated(page);
+  const prompts: string[] = [];
+  await page.route("**/api/ai/chat", async (route) => {
+    const payload = route.request().postDataJSON();
+    prompts.push(payload.prompt);
+    if (prompts.length === 2) {
+      expect(payload.messages.at(-1).text).toContain("How should I cut this?");
+      return route.fulfill({
+        status: 429, json: { error: "EditAI’s speech-processing limit was reached.", retryAt: Date.now() + 60000 },
+      });
+    }
+    await route.fulfill({
+      json: {
+        message: prompts.length === 1
+          ? "How should I cut this?\nA) Keep the pauses\nB) Use a tighter pace"
+          : "Understood. I’ll keep it tight.",
+        operations: [],
+      },
+    });
+  });
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles([late, early]);
+  await expect.poll(() => page.locator(".upload-review video").evaluate(
+    (video: HTMLVideoElement) => video.duration,
+  )).toBeLessThan(2);
+  await page.getByRole("button", { name: "Video 2", exact: true }).click();
+  await expect.poll(() => page.locator(".upload-review video").evaluate(
+    (video: HTMLVideoElement) => video.duration,
+  )).toBeGreaterThan(2);
+  await sendUploadWithoutAutomaticEdits(page);
+  const clips = page.locator(".timeline-clip");
+  await expect(clips.first()).toHaveAccessibleName("Clip earlier-recording.mp4");
+  await expect(clips.last()).toHaveAccessibleName("Clip later-recording.mp4");
+
+  await page.getByRole("button", { name: "Open EditAI chat", exact: true }).click();
+  const field = page.getByRole("textbox", { name: "Message EditAI" });
+  await field.fill("Match the pace of this short edit.");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  const choices = page.getByRole("group", { name: "Reply to Eva" });
+  const option = choices.getByRole("button", { name: /B Use a tighter pace/ });
+  await expect(choices.getByRole("button", { name: /A Keep the pauses/ })).toBeVisible();
+  await choices.getByRole("button", { name: "Other", exact: true }).click();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  expect(prompts).toHaveLength(1);
+  await field.fill("A separate draft stays here.");
+  await option.click();
+  await expect(page.getByText(/speech-processing limit was reached.*Try again after/)).toBeVisible();
+  await expect(field).toHaveValue("A separate draft stays here.");
+  await option.click();
+  await expect(page.getByText("Understood.", { exact: true })).toBeVisible();
+  expect(prompts).toEqual([
+    "Match the pace of this short edit.",
+    "B) Use a tighter pace",
+    "B) Use a tighter pace",
+  ]);
+  await expect(choices).toHaveCount(0);
+  await expect(field).toHaveValue("A separate draft stays here.");
+});
+
 test("large five minute originals open while the private backup uploads in parts", async ({ page }, testInfo) => {
   const path = testInfo.outputPath("five-minute-backup.mp4");
   execFileSync("ffmpeg", [

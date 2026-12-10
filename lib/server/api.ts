@@ -3,10 +3,11 @@ import { ACCOUNT_PROJECTS, PROJECT_COUNT_ERROR, PROJECT_MEDIA_BYTES, PROJECT_STO
 import { SUPPORT_BODY_BYTES } from "../support-attachments";
 import { onboardingDisplayName } from "../editor/profile";
 import * as defaultPublik from "./publik";
+import { providerRateLimit } from "./publik";
 import { editJobStatus } from "./edit-checkpoints";
 import { iosSupportUser, sendSupport, supportReport } from "./support";
 import {
-  batchAdmissionPrefix, isBatchRoute, issueBatchGrants, readBatchGrant, requireBatchScope, limitFeature,
+  batchAdmissionPrefix, isBatchRoute, issueBatchGrants, readBatchGrant, requireBatchScope, limitFeature, speechRequestLimits,
 } from "./batch-quota";
 
 import {
@@ -934,7 +935,7 @@ export function createApi(
             413,
             "AI audio supports up to 15 minutes per source.",
           );
-        await limitFeature(db, owner, "audio-upload", 20, batch);
+        await limitFeature(db, owner, "audio-upload", speechRequestLimits["audio-upload"], batch);
         const upload = (
           await publik("/audio/uploads", key, {
             filename: "editai-audio.wav",
@@ -1120,7 +1121,7 @@ export function createApi(
             "This transcription request is already being created. Retry shortly to resume it; a second job was not started.",
           );
         }
-        await limitFeature(db, owner, "transcription", 20, batch);
+        await limitFeature(db, owner, "transcription", speechRequestLimits.transcription, batch);
         const reservation = await db
           .prepare(
             "INSERT INTO speech_jobs (id,owner,source_id,upload_id,status,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
@@ -1311,7 +1312,8 @@ export function createApi(
         }
         // A cached alignment or a locally rejected audio section never calls
         // the provider. Meter actual recognition independently of edit planning.
-        await limitFeature(db, owner, focused ? "speech-refinement" : "speech-recognition", 30, batch);
+        const speechBucket = focused ? "speech-refinement" : "speech-recognition";
+        await limitFeature(db, owner, speechBucket, speechRequestLimits[speechBucket], batch);
         const r = await fetch(base + "/audio/transcriptions", {
           method: "POST",
           headers: { authorization: `Bearer ${apiKey}` },
@@ -1319,6 +1321,7 @@ export function createApi(
           signal: AbortSignal.any([req.signal, AbortSignal.timeout(120000)]),
         });
         const b: any = await r.json().catch(() => ({}));
+        if (r.status === 429) throw providerRateLimit(r, s.choice === "own_key" ? "OpenAI" : "Publik");
         if (!r.ok)
           throw new ApiError(
             r.status,

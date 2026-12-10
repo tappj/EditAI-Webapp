@@ -4629,3 +4629,31 @@ and desktop paths. The measured narration intervals changed by about 0.2 to
 
 The download manifest now lists the published, installed-tested Mac 1.0.5
 release. See the desktop record for notarization and installer verification.
+
+## December 9, 2026 — EditAI 1.0.6 storage and timeline
+
+GitHub PR #10 merged the shared editor changes. Sites version 222 deployed
+the matching source tree and the additive private-media upload migration.
+File imports allow 3 GB and retain the existing 30-minute duration limit.
+The private web backup budget is 25 GB per edit and 500 GB per account, with
+150 saved edits. Existing projects above a quota can still be opened and
+updated without increasing their usage.
+
+Typecheck, both builds, 185 unit tests, and 45 desktop tests passed. A local
+real R2 binding completed a multipart backup above the old single-request
+ceiling. It verified owner isolation, idempotent completion, a ranged read,
+deletion, and the file and account limits. Chromium, WebKit and the local
+Electron build opened generated 1.2 GB five-minute and 3 GB ten-minute
+originals. The 3 GB browser import verification used ordinary persistent
+profiles. Chromium also extracted a three-second WAV from the 3 GB original
+using the browser video engine.
+
+Eight targeted browser tests passed locally in each engine, including a
+rerun of Chromium's large-file case with a longer wait for the fixture
+transfer. The three focused storage and timeline tests passed in both engines
+on the public site. The browser backup tests intercepted authentication and
+asset requests. They verified file slicing and editor availability while the
+backup completed without uploading test footage to the hosted bucket.
+
+The account fixture admitted edit 150, blocked edit 151, let an existing
+edit save at that limit, and rejected a 27 GB project.

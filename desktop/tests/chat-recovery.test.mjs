@@ -104,6 +104,10 @@ test("shared web/native chat repairs rejected output, bounds recovery and preser
           .properties.kind.enum,
         ["addText"],
       );
+      if (mode === "rate")
+        return Response.json({ error: { message: "Upstream limit" } }, {
+          status: 429, headers: { "retry-after": "60" },
+        });
       if (mode === "payment")
         return Response.json(
           {
@@ -157,6 +161,14 @@ test("shared web/native chat repairs rejected output, bounds recovery and preser
     });
     assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM limits WHERE id LIKE 'eva-message:%'").get().n, 3,
       "internal repair attempts never claim additional messages");
+    mode = "rate";
+    calls = [];
+    const limited = await request();
+    assert.equal(limited.status, 429);
+    const upstream = await limited.json();
+    assert.match(upstream.error, /^Publik reached/);
+    assert.ok(upstream.retryAt > Date.now() + 50000);
+    assert.equal(calls.length, 1, "provider limits do not retry the paid request");
     store.database.prepare("DELETE FROM limits WHERE id LIKE 'eva-message:%'").run();
     const engine = { run: async () => ({ message: "Done.", operations: [] }) };
     const hosted = createApi(env, fixtureProvider, engine);
@@ -166,7 +178,7 @@ test("shared web/native chat repairs rejected output, bounds recovery and preser
         headers: { origin: "https://editai.test", authorization: "Bearer " + key },
       }),
     );
-    for (let i = 0; i < 19; i++) {
+    for (let i = 0; i < 59; i++) {
       const response = await (i % 2 ? request(hosted) : desktop());
       assert.equal(response.status, 200);
     }
@@ -179,7 +191,7 @@ test("shared web/native chat repairs rejected output, bounds recovery and preser
     assert.equal((await request(hosted)).status, 200, "expired messages release capacity");
 
     const local = createApi(env, fixtureProvider, engine, false);
-    for (let i = 0; i < 22; i++) assert.equal((await request(local)).status, 200);
+    for (let i = 0; i < 62; i++) assert.equal((await request(local)).status, 200);
     assert.ok(
       logs.every(
         (l) =>

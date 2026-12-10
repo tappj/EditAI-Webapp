@@ -68,6 +68,7 @@ await test("native media and real FFmpeg pipeline", async (t) => {
       ffmpeg,
       ffprobe,
       store,
+      noiseModel: resolve("node_modules/@micdrop/rnnoise/wasm/rnnoise.wasm"),
       chooseDestination: async () => destination,
     });
   const doc = newDocument();

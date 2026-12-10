@@ -226,8 +226,9 @@ import { EditorSourceLibrary } from "./components/EditorSourceLibrary";
 import { EditorTimeline } from "./components/EditorTimeline";
 import { copyItem, pasteItem, type EditorCopy } from "@/lib/editor/clipboard";
 import { fitLayers, layerAction, type Track } from "@/lib/editor/timeline";
+import { CLEAN_AUDIO_VERSION } from "@/lib/editor/audio-cleanup";
 import { warmSpeechDetector } from "@/lib/editor/speech-regions";
-import { quietPauses, QUIET_CUT_VERSION } from "@/lib/editor/audio-evidence";
+import { quietPauses, prepareAudioEvidence, QUIET_CUT_VERSION } from "@/lib/editor/audio-evidence";
 import { recordSpeechRegions, requireAudioAnalysis } from "@/lib/editor/audio-final-check";
 type Screen =
   | "home"
@@ -919,7 +920,7 @@ export default function App({
     .filter((clip) => (clip.id === primaryClip || highlightedClips.has(clip.id)) &&
       doc.sources[clip.sourceIndex]?.kind !== "image" &&
       doc.sources[clip.sourceIndex]?.hasAudio !== false) : [];
-  const cleanupApplied = cleanupClips.length > 0 && cleanupClips.every((clip) => clip.audioCleanup);
+  const cleanupApplied = cleanupClips.length > 0 && cleanupClips.every((clip) => clip.audioCleanup && clip.audioCleanupVersion === CLEAN_AUDIO_VERSION);
   useEffect(() => setHighlightedClips(new Set()), [project?.id, screen]);
   const individualTextStyle = textLayer && (manualTextSelected || onlySelectedText);
   const mediaSelection: {
@@ -1837,7 +1838,8 @@ export default function App({
     for (const source of projectRef.current!.document.sources) {
       if (source.cleanupOf && restored.sources.length < 100 &&
           restored.sources.some((item) => item.id === source.cleanupOf) &&
-          !restored.sources.some((item) => item.cleanupOf === source.cleanupOf))
+          !restored.sources.some((item) => item.cleanupOf === source.cleanupOf &&
+            item.cleanupVersion === source.cleanupVersion))
         restored.sources.push(source);
     }
     const next = { ...projectRef.current!, document: restored };
@@ -2621,6 +2623,7 @@ export default function App({
               throw Error("Choose playable audio to replace this sound.");
             clip.sourceIndex = i;
             delete clip.audioCleanup;
+            delete clip.audioCleanupVersion;
             clip.sourceStart = 0;
             clip.end = Math.min(
               clip.end,
@@ -2735,6 +2738,7 @@ export default function App({
         id: crypto.randomUUID(),
         sourceIndex: clip.sourceIndex,
         audioCleanup: clip.audioCleanup,
+        audioCleanupVersion: clip.audioCleanupVersion,
         sourceStart: clip.start,
         start,
         end,
@@ -2761,7 +2765,10 @@ export default function App({
     if (cleanupApplied) {
       patch((draft) => {
         for (const clip of [...draft.segments, ...draft.overlays, ...draft.audio])
-          if (selectedIds.has(clip.id)) delete clip.audioCleanup;
+          if (selectedIds.has(clip.id)) {
+            delete clip.audioCleanup;
+            delete clip.audioCleanupVersion;
+          }
       });
       return;
     }
@@ -2774,7 +2781,8 @@ export default function App({
       let committed = false;
       try {
         const originals = [...new Set(cleanupClips.map((clip) => draft.sources[clip.sourceIndex]))];
-        const cleaned = new Set(draft.sources.map((source) => source.cleanupOf));
+        const cleaned = new Set(draft.sources.filter((source) =>
+          source.cleanupVersion === CLEAN_AUDIO_VERSION).map((source) => source.cleanupOf));
         for (const [index, source] of originals.entries()) {
           activeSignal?.throwIfAborted();
           if (!cleaned.has(source.id)) {
@@ -2789,6 +2797,7 @@ export default function App({
               draft.sources.push({
                 id, name: file.name, kind: "audio", mime: file.type, bytes: file.size,
                 duration: source.duration, width: 0, height: 0, cleanupOf: source.id,
+                cleanupVersion: CLEAN_AUDIO_VERSION,
               });
               nextUrls[id] = mediaURL(desktop() ? (await loadMedia(id))! : file);
               cleaned.add(source.id);
@@ -2801,8 +2810,10 @@ export default function App({
         if (projectRef.current.document !== current.document)
           throw Error("The edit changed while cleaning audio. Try again.");
         for (const clip of [...draft.segments, ...draft.overlays, ...draft.audio])
-          if (selectedIds.has(clip.id) && cleaned.has(draft.sources[clip.sourceIndex].id))
+          if (selectedIds.has(clip.id) && cleaned.has(draft.sources[clip.sourceIndex].id)) {
             clip.audioCleanup = true;
+            clip.audioCleanupVersion = CLEAN_AUDIO_VERSION;
+          }
         const count = cleanupClips.filter((clip) => cleaned.has(draft.sources[clip.sourceIndex].id)).length;
         if (!count) throw Error(NO_AUDIO);
         validate(draft);
@@ -2906,350 +2917,390 @@ export default function App({
       out.quietCuts = [];
       out.speechRegions = [];
     }
-    for (let i = 0; i < d.sources.length; i++) {
-      const s = d.sources[i];
-      if (s.kind !== "video") continue;
-      const speechApi = (path: string, body?: unknown) =>
-        api(path, body, undefined, grant, s.id);
-      if (s.transcribed) {
-        if (refreshCachedAudio && words.some((word) => word.clip === i)) {
-          setBusy("Checking speech pauses");
-          const media = await loadMedia(s.id);
-          if (!media) throw Error("Source media is missing.");
-          const audio = await extractAudio(media, 0, s.duration);
-          activeSignal?.throwIfAborted();
-          out.quietCuts!.push(
-            ...(await quietPauses(
-              audio,
-              words,
-              i,
-              0,
-              (ready, bounds, regions) => {
-                speechComplete &&= ready;
-                recordSpeechRegions(out, i, regions);
-                if (bounds)
-                  out.wordAudioBounds = { ...out.wordAudioBounds, ...bounds };
-              },
-            )),
-          );
-        }
-        continue;
+    const initialAutoCut = allowNoSpeech === true &&
+      contextProject?.firstCutTask?.status === "pending" &&
+      contextProject.firstCutTask.autoCut !== false;
+    const ahead = new AbortController();
+    const speechSignal = activeSignal ? AbortSignal.any([activeSignal, ahead.signal]) : ahead.signal;
+    const loading = new Map<number, ReturnType<typeof loadMedia>>();
+    const sourceMedia = (index: number) => {
+      let pending = loading.get(index);
+      if (!pending) {
+        pending = loadMedia(d.sources[index].id);
+        loading.set(index, pending);
       }
-      setActiveUploadIndex(i);
-      const blob = await loadMedia(s.id);
-      if (!blob) throw Error("Source media is missing.");
-      const addWords = (recognized: ReturnType<typeof normalizeTranscript>) => {
-        for (const word of recognized) {
-          let id = `${i}:${wordOrdinal++}`;
-          while (wordIds.has(id)) id = `${i}:${wordOrdinal++}`;
-          wordIds.add(id);
-          words.push({ ...word, clip: i, id });
-        }
-      };
-      const recognize = (
-        reply: Parameters<typeof normalizeTranscript>[0],
-        offset = 0,
-        length = s.duration,
-      ) => {
-        const source = allowNoSpeech === "reference" && typeof reply.text === "string" &&
-          !isReferenceSpeechWord(reply.text) ? { ...reply, text: "" } : reply;
-        const recognized = normalizeTranscript(source, length).filter((word) =>
-          allowNoSpeech !== "reference" || isReferenceSpeechWord(word.text));
-        requireEditorialWordTiming(recognized);
-        return recognized.map((word) => ({
-          ...word,
-          start: word.start + offset,
-          end: word.end + offset,
-        }));
-      };
-      const audioSection = async (start: number, length: number) => {
-        const audio = await extractAudio(blob, start, length);
-        if (!(await hasAudioSignal(audio))) throw Error(NO_AUDIO);
-        return audio;
-      };
-      const persistTranscript = async () => {
-        out.words = [...words];
-        if (!contextProject) return;
-        await saveTranscriptCheckpoint();
-      };
-      const automaticCut = allowNoSpeech === true &&
-        contextProject?.firstCutTask?.status === "pending" &&
-        contextProject.firstCutTask.autoCut !== false;
-      const transcribeSections = async (alignmentJob?: string) => {
-        const cursor = alignmentJob
-          ? (out.sources[i].speechAlignment?.until ?? 0)
-          : 0;
-        // A 60-second mono WAV leaves headroom for the multipart body limit.
-        // Only retry a size rejection, before the provider accepts any audio.
-        let preferredSectionSeconds = alignmentJob && automaticCut ? 30 : 60;
-        let sectionSeconds = preferredSectionSeconds;
-        let subdivideUntil = 0;
-        for (let start = cursor; start < s.duration;) {
-          activeSignal?.throwIfAborted();
-          setBusy(
-            `${alignmentJob ? "Recovering speech timing" : "Transcribing"} · ${s.name} · ${time(start)} / ${time(s.duration)}`,
-          );
-          const length = Math.min(
-            sectionSeconds,
-            (subdivideUntil || s.duration) - start,
-          );
-          let audio: Blob | undefined;
-          try {
-            audio = await audioSection(start, length);
-          } catch (e) {
-            if ((e as Error).message !== NO_AUDIO) throw e;
-          }
-          if (audio) {
-            const form = new FormData();
-            form.set("file", audio, "audio.wav");
-            if (language !== "auto") form.set("language", language);
-            if (alignmentJob) {
-              form.set("alignmentJob", alignmentJob);
-              form.set("sourceId", s.id);
-              form.set("offset", String(start));
-              form.set("length", String(length));
-            }
-            try {
-              const res = await speechApi("ai/transcribe", form);
-              activeSignal?.throwIfAborted();
-              addWords(recognize(res, start, length));
-            } catch (error) {
-              if (error instanceof TranscriptTimingError && length > 5) {
-                subdivideUntil ||= start + length;
-                sectionSeconds = length > 15 ? 15 : 5;
-                continue;
-              }
-              if (
-                (error as { status?: number }).status === 413 &&
-                sectionSeconds === 60 &&
-                length > 30
-              ) {
-                preferredSectionSeconds = sectionSeconds = 30;
-                continue;
-              }
-              throw error;
-            }
-            out.quietCuts ??= [];
-            out.quietCuts.push(
+      return pending;
+    };
+    async function preparePublikSource(index: number) {
+      const source = d.sources[index];
+      const send = (path: string, body?: unknown) =>
+        requestApi(path, body, undefined, grant, source.id, speechSignal);
+      const recovery = await send("ai/speech-source/" + source.id);
+      if (recovery.pending)
+        throw Object.assign(Error("Your existing transcription is being created."), { status: 425 });
+      const jobId = recovery.failed ? undefined
+        : recovery.id === undefined ? source.speechJob : recovery.id || undefined;
+      if (recovery.failed) await send("ai/speech-reset", { sourceId: source.id });
+      if (jobId) {
+        if (!/^trx_[a-zA-Z0-9_-]{1,160}$/.test(jobId))
+          throw Error("EditAI could not read the saved transcription ID.");
+        return { jobId };
+      }
+      const media = await sourceMedia(index);
+      if (!media) throw Error("Source media is missing.");
+      speechSignal.throwIfAborted();
+      const audio = await extractAudio(media, 0, source.duration);
+      if (!(await hasAudioSignal(audio))) throw Error(NO_AUDIO);
+      const uploadId = await uploadSpeechAudio(audio, send, speechSignal, batchHeaders(grant, source.id));
+      speechSignal.throwIfAborted();
+      const started = await send("ai/transcription-job", { uploadId, sourceId: source.id, language });
+      if (typeof started.id !== "string" || !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(started.id))
+        throw Error("EditAI could not read the transcription ID. Retry to recover the existing job.");
+      void prepareAudioEvidence(audio).catch(() => {});
+      return { jobId: started.id as string, audio };
+    }
+    const preparing = new Map<number, ReturnType<typeof preparePublikSource>>();
+    const prepareSource = (index: number) => {
+      let pending = preparing.get(index);
+      if (!pending) {
+        pending = preparePublikSource(index);
+        preparing.set(index, pending);
+        void pending.catch(() => {});
+      }
+      return pending;
+    };
+    try {
+      for (let i = 0; i < d.sources.length; i++) {
+        const s = d.sources[i];
+        if (s.kind !== "video") continue;
+        const speechApi = (path: string, body?: unknown) =>
+          api(path, body, undefined, grant, s.id);
+        if (s.transcribed) {
+          if (refreshCachedAudio && words.some((word) => word.clip === i)) {
+            setBusy("Checking speech pauses");
+            const media = await loadMedia(s.id);
+            if (!media) throw Error("Source media is missing.");
+            const audio = await extractAudio(media, 0, s.duration);
+            activeSignal?.throwIfAborted();
+            out.quietCuts!.push(
               ...(await quietPauses(
                 audio,
                 words,
                 i,
-                start,
+                0,
                 (ready, bounds, regions) => {
-                  recordSpeechRegions(out, i, regions);
                   speechComplete &&= ready;
+                  recordSpeechRegions(out, i, regions);
                   if (bounds)
                     out.wordAudioBounds = { ...out.wordAudioBounds, ...bounds };
                 },
               )),
             );
           }
-          if (alignmentJob) {
-            out.sources[i].speechAlignment = {
-              job: alignmentJob,
-              until: start + length,
-            };
-            await persistTranscript();
-          }
-          setProgress(
-            (i + Math.min(1, (start + length) / s.duration)) / d.sources.length,
-          );
-          updateCutProgress(
-            (i + Math.min(1, (start + length) / s.duration)) / d.sources.length,
-            "transcribe",
-            d.sources.length,
-          );
-          start += length;
-          if (subdivideUntil && start >= subdivideUntil) {
-            subdivideUntil = 0;
-            sectionSeconds = preferredSectionSeconds;
-          }
+          continue;
         }
-      };
-      try {
-        let evidenceAudio: Blob | undefined;
-        const rebuildAcousticEvidence = refreshCachedAudio &&
-          (out.sources[i].speechAlignment?.until ?? 0) > 0;
-        const sourceWords = () => words
-          .filter((word) => word.clip === i)
-          .sort((a, b) => a.start - b.start);
-        const rebuildSourceAudio = async () => {
-          evidenceAudio ??= await audioSection(0, s.duration);
-          out.quietCuts = (out.quietCuts ?? []).filter((cut) => cut.clip !== i);
-          out.speechRegions = (out.speechRegions ?? []).filter((region) => region.clip !== i);
-          out.quietCuts.push(...await quietPauses(
-            evidenceAudio, sourceWords(), i, 0, (ready, bounds, regions) => {
-              speechComplete &&= ready;
-              recordSpeechRegions(out, i, regions);
-              if (bounds) out.wordAudioBounds = { ...out.wordAudioBounds, ...bounds };
-            },
-          ));
+        setActiveUploadIndex(i);
+        const blob = await sourceMedia(i);
+        if (!blob) throw Error("Source media is missing.");
+        const addWords = (recognized: ReturnType<typeof normalizeTranscript>) => {
+          for (const word of recognized) {
+            let id = `${i}:${wordOrdinal++}`;
+            while (wordIds.has(id)) id = `${i}:${wordOrdinal++}`;
+            wordIds.add(id);
+            words.push({ ...word, clip: i, id });
+          }
         };
-        if (
-          session.profile.choice === "publik" &&
-          out.sources[i].speechAlignment
-        ) {
-          await transcribeSections(out.sources[i].speechAlignment!.job);
-        } else if (session.profile.choice === "publik") {
-          let jobId = out.sources[i].speechJob;
-          const recovery = await speechApi("ai/speech-source/" + s.id);
-          if (recovery.pending)
-            throw Object.assign(Error("Your existing transcription is being created."), { status: 425 });
-          if (recovery.failed) {
-            await speechApi("ai/speech-reset", { sourceId: s.id });
-            jobId = undefined;
-            delete out.sources[i].speechJob;
-          } else if (recovery.id !== undefined) {
-            jobId = recovery.id || undefined;
-            if (!jobId) delete out.sources[i].speechJob;
-          }
-          if (jobId && !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(jobId))
-            throw Error("EditAI could not read the saved transcription ID.");
-          if (!jobId) {
-            setBusy(`Preparing audio · ${s.name}`);
-            const audio = await audioSection(0, s.duration);
-            evidenceAudio = audio;
-            const uploadId = await uploadSpeechAudio(
-              audio, speechApi, activeSignal, batchHeaders(grant, s.id),
-            );
-            const started = await speechApi("ai/transcription-job", {
-              uploadId,
-              sourceId: s.id,
-              language,
-            });
-            if (typeof started.id !== "string" || !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(started.id))
-              throw Error("EditAI could not read the transcription ID. Retry to recover the existing job.");
-            jobId = started.id;
-          }
-          if (out.sources[i].speechJob !== jobId) {
-            // Persist before polling so reopening reuses the accepted paid job.
-            out.sources[i].speechJob = jobId;
-            await persistTranscript();
-          }
-          for (let attempt = 0; attempt < 460; attempt++) {
+        const recognize = (
+          reply: Parameters<typeof normalizeTranscript>[0],
+          offset = 0,
+          length = s.duration,
+        ) => {
+          const source = allowNoSpeech === "reference" && typeof reply.text === "string" &&
+            !isReferenceSpeechWord(reply.text) ? { ...reply, text: "" } : reply;
+          const recognized = normalizeTranscript(source, length).filter((word) =>
+            allowNoSpeech !== "reference" || isReferenceSpeechWord(word.text));
+          requireEditorialWordTiming(recognized);
+          return recognized.map((word) => ({
+            ...word,
+            start: word.start + offset,
+            end: word.end + offset,
+          }));
+        };
+        const audioSection = async (start: number, length: number) => {
+          const audio = await extractAudio(blob, start, length);
+          if (!(await hasAudioSignal(audio))) throw Error(NO_AUDIO);
+          return audio;
+        };
+        const persistTranscript = async () => {
+          out.words = [...words];
+          if (!contextProject) return;
+          await saveTranscriptCheckpoint();
+        };
+        const automaticCut = initialAutoCut;
+        const transcribeSections = async (alignmentJob?: string) => {
+          const cursor = alignmentJob
+            ? (out.sources[i].speechAlignment?.until ?? 0)
+            : 0;
+          // A 60-second mono WAV leaves headroom for the multipart body limit.
+          // Only retry a size rejection, before the provider accepts any audio.
+          let preferredSectionSeconds = alignmentJob && automaticCut ? 30 : 60;
+          let sectionSeconds = preferredSectionSeconds;
+          let subdivideUntil = 0;
+          for (let start = cursor; start < s.duration;) {
             activeSignal?.throwIfAborted();
-            setBusy(`Transcribing with publik · ${s.name}`);
-            const job = await speechApi("ai/transcription-job/" + jobId).catch((error) => {
-              if (error?.status === 410) error.status = 503;
-              throw error;
-            });
-            if (job.status === "completed") {
-              evidenceAudio ??= await audioSection(0, s.duration);
-              try {
-                addWords(recognize(job));
-                out.quietCuts ??= [];
-                out.quietCuts.push(
-                  ...(await quietPauses(
-                    evidenceAudio,
-                    words,
-                    i,
-                    0,
-                    (ready, bounds, regions) => {
-                      recordSpeechRegions(out, i, regions);
-                      speechComplete &&= ready;
-                      if (bounds)
-                        out.wordAudioBounds = {
-                          ...out.wordAudioBounds,
-                          ...bounds,
-                        };
-                    },
-                  )),
-                );
-              } catch (e) {
-                if (!(e instanceof TranscriptTimingError)) throw e;
-                out.sources[i].speechAlignment = { job: jobId!, until: 0 };
-                await persistTranscript();
-                await transcribeSections(jobId);
-              }
-              break;
-            }
-            if (job.status === "failed")
-              throw Error("Transcription failed. Your original video is saved.");
-            if (typeof job.status !== "string" || !job.status)
-              throw Error("EditAI could not read the transcription status. Try reopening the edit.");
-            if (attempt === 459)
-              throw Object.assign(Error("Transcription is still running."), { status: 425 });
-            setProgress(
-              (i + (Number(job.progress) || 0) / 100) / d.sources.length,
+            setBusy(
+              `${alignmentJob ? "Recovering speech timing" : "Transcribing"} · ${s.name} · ${time(start)} / ${time(s.duration)}`,
             );
-            // Provider progress is advisory and can reset on retries. Only completed
-            // sources count toward the whole task; no fabricated time estimate.
-            updateCutProgress(
-              i / d.sources.length,
-              "transcribe",
-              d.sources.length,
+            const length = Math.min(
+              sectionSeconds,
+              (subdivideUntil || s.duration) - start,
             );
-            await waitForTranscription(attempt < 20 ? 1000 : 2000, activeSignal);
-          }
-        } else {
-          await transcribeSections();
-        }
-        if (rebuildAcousticEvidence && sourceWords().length) await rebuildSourceAudio();
-        if (automaticCut && speechComplete) {
-          const windows = speechRecoveryWindows(
-            s.duration,
-            sourceWords(),
-            (out.speechRegions ?? []).filter((region) => region.clip === i),
-          );
-          let changed = false;
-          for (const window of windows) {
-            activeSignal?.throwIfAborted();
-            const length = window.end - window.start;
-            setBusy(`Checking missed speech · ${s.name}`);
+            let audio: Blob | undefined;
             try {
-              const audio = await audioSection(window.start, length);
+              audio = await audioSection(start, length);
+            } catch (e) {
+              if ((e as Error).message !== NO_AUDIO) throw e;
+            }
+            if (audio) {
+              void prepareAudioEvidence(audio).catch(() => {});
               const form = new FormData();
               form.set("file", audio, "audio.wav");
               if (language !== "auto") form.set("language", language);
-              const alignmentJob = out.sources[i].speechJob;
-              if (alignmentJob || grant) {
-                if (alignmentJob) form.set("alignmentJob", alignmentJob);
+              if (alignmentJob) {
+                form.set("alignmentJob", alignmentJob);
                 form.set("sourceId", s.id);
-                form.set("gapRecovery", "1");
-                form.set("offset", String(window.start));
+                form.set("offset", String(start));
                 form.set("length", String(length));
               }
-              const reply = await speechApi("ai/transcribe", form);
-              activeSignal?.throwIfAborted();
-              const recovered = recognize(reply, window.start, length);
-              const stretched = window.stretched;
-              if (stretched) {
-                const retimed = recovered.find((word) =>
-                  word.text.toLowerCase() === stretched.text.toLowerCase() &&
-                  word.start >= window.gap.start - 0.08 &&
-                  word.start <= stretched.end + 0.35);
-                if (!retimed) continue;
-                const old = words.indexOf(stretched as Word);
-                if (old < 0) continue;
-                words[old] = { ...words[old], start: retimed.start, end: retimed.end };
-                changed = true;
-              }
-              const added = recoveredSpeechWords(recovered, sourceWords(), window.gap);
-              if (added.length) {
-                addWords(added);
-                changed = true;
-              }
-            } catch (error) {
-              if (!(error instanceof TranscriptTimingError) && errorMessage(error) !== NO_AUDIO)
+              try {
+                const res = await speechApi("ai/transcribe", form);
+                activeSignal?.throwIfAborted();
+                addWords(recognize(res, start, length));
+              } catch (error) {
+                if (error instanceof TranscriptTimingError && length > 5) {
+                  subdivideUntil ||= start + length;
+                  sectionSeconds = length > 15 ? 15 : 5;
+                  continue;
+                }
+                if (
+                  (error as { status?: number }).status === 413 &&
+                  sectionSeconds === 60 &&
+                  length > 30
+                ) {
+                  preferredSectionSeconds = sectionSeconds = 30;
+                  continue;
+                }
                 throw error;
+              }
+              out.quietCuts ??= [];
+              out.quietCuts.push(
+                ...(await quietPauses(
+                  audio,
+                  words,
+                  i,
+                  start,
+                  (ready, bounds, regions) => {
+                    recordSpeechRegions(out, i, regions);
+                    speechComplete &&= ready;
+                    if (bounds)
+                      out.wordAudioBounds = { ...out.wordAudioBounds, ...bounds };
+                  },
+                )),
+              );
+            }
+            if (alignmentJob) {
+              out.sources[i].speechAlignment = {
+                job: alignmentJob,
+                until: start + length,
+              };
+              await persistTranscript();
+            }
+            setProgress(
+              (i + Math.min(1, (start + length) / s.duration)) / d.sources.length,
+            );
+            updateCutProgress(
+              (i + Math.min(1, (start + length) / s.duration)) / d.sources.length,
+              "transcribe",
+              d.sources.length,
+            );
+            start += length;
+            if (subdivideUntil && start >= subdivideUntil) {
+              subdivideUntil = 0;
+              sectionSeconds = preferredSectionSeconds;
             }
           }
-          if (changed) await rebuildSourceAudio();
-        }
-        out.sources[i].transcribed = true;
-        updateCutProgress(
-          (i + 1) / d.sources.length,
-          "transcribe",
-          d.sources.length,
-        );
-      } catch (e) {
-        if (errorMessage(e) === NO_AUDIO) {
+        };
+        try {
+          let evidenceAudio: Blob | undefined;
+          const rebuildAcousticEvidence = refreshCachedAudio &&
+            (out.sources[i].speechAlignment?.until ?? 0) > 0;
+          const sourceWords = () => words
+            .filter((word) => word.clip === i)
+            .sort((a, b) => a.start - b.start);
+          const rebuildSourceAudio = async () => {
+            evidenceAudio ??= await audioSection(0, s.duration);
+            out.quietCuts = (out.quietCuts ?? []).filter((cut) => cut.clip !== i);
+            out.speechRegions = (out.speechRegions ?? []).filter((region) => region.clip !== i);
+            out.quietCuts.push(...await quietPauses(
+              evidenceAudio, sourceWords(), i, 0, (ready, bounds, regions) => {
+                speechComplete &&= ready;
+                recordSpeechRegions(out, i, regions);
+                if (bounds) out.wordAudioBounds = { ...out.wordAudioBounds, ...bounds };
+              },
+            ));
+          };
+          if (
+            session.profile.choice === "publik" &&
+            out.sources[i].speechAlignment
+          ) {
+            await transcribeSections(out.sources[i].speechAlignment!.job);
+          } else if (session.profile.choice === "publik") {
+            setBusy(`Preparing audio · ${s.name}`);
+            const { jobId, audio } = await prepareSource(i);
+            evidenceAudio = audio;
+            preparing.delete(i);
+            // Keep at most one additional provider job in flight. IDs and
+            // checkpoints still commit in the same source order as before.
+            if (automaticCut) {
+              const next = d.sources.findIndex((source, index) =>
+                index > i && source.kind === "video" && !source.transcribed && !source.speechAlignment);
+              if (next >= 0) void prepareSource(next);
+            }
+            if (out.sources[i].speechJob !== jobId) {
+              // Persist before polling so reopening reuses the accepted paid job.
+              out.sources[i].speechJob = jobId;
+              await persistTranscript();
+            }
+            for (let attempt = 0; attempt < 460; attempt++) {
+              activeSignal?.throwIfAborted();
+              setBusy(`Transcribing with publik · ${s.name}`);
+              const job = await speechApi("ai/transcription-job/" + jobId).catch((error) => {
+                if (error?.status === 410) error.status = 503;
+                throw error;
+              });
+              if (job.status === "completed") {
+                evidenceAudio ??= await audioSection(0, s.duration);
+                try {
+                  addWords(recognize(job));
+                  out.quietCuts ??= [];
+                  out.quietCuts.push(
+                    ...(await quietPauses(
+                      evidenceAudio,
+                      words,
+                      i,
+                      0,
+                      (ready, bounds, regions) => {
+                        recordSpeechRegions(out, i, regions);
+                        speechComplete &&= ready;
+                        if (bounds)
+                          out.wordAudioBounds = {
+                            ...out.wordAudioBounds,
+                            ...bounds,
+                          };
+                      },
+                    )),
+                  );
+                } catch (e) {
+                  if (!(e instanceof TranscriptTimingError)) throw e;
+                  out.sources[i].speechAlignment = { job: jobId!, until: 0 };
+                  await persistTranscript();
+                  await transcribeSections(jobId);
+                }
+                break;
+              }
+              if (job.status === "failed")
+                throw Error("Transcription failed. Your original video is saved.");
+              if (typeof job.status !== "string" || !job.status)
+                throw Error("EditAI could not read the transcription status. Try reopening the edit.");
+              if (attempt === 459)
+                throw Object.assign(Error("Transcription is still running."), { status: 425 });
+              setProgress(
+                (i + (Number(job.progress) || 0) / 100) / d.sources.length,
+              );
+              // Provider progress is advisory and can reset on retries. Only completed
+              // sources count toward the whole task; no fabricated time estimate.
+              updateCutProgress(
+                i / d.sources.length,
+                "transcribe",
+                d.sources.length,
+              );
+              await waitForTranscription(attempt < 6 ? 500 : attempt < 20 ? 1000 : 2000, activeSignal);
+            }
+          } else {
+            await transcribeSections();
+          }
+          if (rebuildAcousticEvidence && sourceWords().length) await rebuildSourceAudio();
+          if (automaticCut && speechComplete) {
+            const windows = speechRecoveryWindows(
+              s.duration,
+              sourceWords(),
+              (out.speechRegions ?? []).filter((region) => region.clip === i),
+            );
+            let changed = false;
+            for (const window of windows) {
+              activeSignal?.throwIfAborted();
+              const length = window.end - window.start;
+              setBusy(`Checking missed speech · ${s.name}`);
+              try {
+                const audio = await audioSection(window.start, length);
+                const form = new FormData();
+                form.set("file", audio, "audio.wav");
+                if (language !== "auto") form.set("language", language);
+                const alignmentJob = out.sources[i].speechJob;
+                if (alignmentJob || grant) {
+                  if (alignmentJob) form.set("alignmentJob", alignmentJob);
+                  form.set("sourceId", s.id);
+                  form.set("gapRecovery", "1");
+                  form.set("offset", String(window.start));
+                  form.set("length", String(length));
+                }
+                const reply = await speechApi("ai/transcribe", form);
+                activeSignal?.throwIfAborted();
+                const recovered = recognize(reply, window.start, length);
+                const stretched = window.stretched;
+                if (stretched) {
+                  const retimed = recovered.find((word) =>
+                    word.text.toLowerCase() === stretched.text.toLowerCase() &&
+                    word.start >= window.gap.start - 0.08 &&
+                    word.start <= stretched.end + 0.35);
+                  if (!retimed) continue;
+                  const old = words.indexOf(stretched as Word);
+                  if (old < 0) continue;
+                  words[old] = { ...words[old], start: retimed.start, end: retimed.end };
+                  changed = true;
+                }
+                const added = recoveredSpeechWords(recovered, sourceWords(), window.gap);
+                if (added.length) {
+                  addWords(added);
+                  changed = true;
+                }
+              } catch (error) {
+                if (!(error instanceof TranscriptTimingError) && errorMessage(error) !== NO_AUDIO)
+                  throw error;
+              }
+            }
+            if (changed) await rebuildSourceAudio();
+          }
           out.sources[i].transcribed = true;
-          continue;
+          updateCutProgress(
+            (i + 1) / d.sources.length,
+            "transcribe",
+            d.sources.length,
+          );
+        } catch (e) {
+          if (errorMessage(e) === NO_AUDIO) {
+            out.sources[i].transcribed = true;
+            continue;
+          }
+          throw e;
+        } finally {
+          loading.delete(i);
+          preparing.delete(i);
         }
-        throw e;
       }
+    } finally {
+      ahead.abort();
+      await Promise.allSettled(preparing.values());
     }
     words.sort((a, b) => a.clip - b.clip || a.start - b.start);
     out.words = words;

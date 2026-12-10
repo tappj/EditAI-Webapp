@@ -1,6 +1,7 @@
 import { effectiveFades } from "../lib/editor/motion.ts";
 import { audioSourceIndex } from "../lib/editor/model.ts";
-import { cleanAudioOutput } from "../lib/editor/audio-cleanup.ts";
+import { cleanAudioPCM, cleanAudioInput, cleanAudioOutput, cleanupSamples } from "../lib/editor/audio-cleanup.ts";
+import { denoiseSpeech } from "../lib/editor/speech-denoise.ts";
 import { spawn } from "node:child_process";
 import {
   mkdtemp,
@@ -51,12 +52,12 @@ const localInput = [
   "mov,matroska,webm,avi,mp3,wav,flac,ogg,aac,image2,png_pipe,jpeg_pipe,webp_pipe",
 ];
 export class NativeVideo {
-  constructor({ ffmpeg, ffprobe, store, chooseDestination }) {
-    Object.assign(this, { ffmpeg, ffprobe, store, chooseDestination });
+  constructor({ ffmpeg, ffprobe, store, chooseDestination, noiseModel }) {
+    Object.assign(this, { ffmpeg, ffprobe, store, chooseDestination, noiseModel });
     this.jobs = new Map();
   }
   async cleanAudio(id, duration) {
-    const args = cleanAudioOutput(duration);
+    const args = cleanAudioPCM(duration);
     const input = this.store.path(id);
     const probe = await runBinary(this.ffprobe, [
       "-v", "error", ...localInput, "-select_streams", "a:0",
@@ -64,10 +65,18 @@ export class NativeVideo {
     ]);
     if (!JSON.parse(probe.output).streams?.length) return null;
     const directory = await mkdtemp(join(tmpdir(), "editai-clean-audio-"));
+    const raw = join(directory, "source.pcm");
     const output = join(directory, "clean.m4a");
     try {
       await runBinary(this.ffmpeg, [
-        "-v", "error", ...localInput, "-i", input, ...args, output,
+        "-v", "error", ...localInput, "-i", input, ...args, raw,
+      ]);
+      const { pcm, channels } = cleanupSamples(await readFile(raw));
+      const cleaned = await denoiseSpeech(pcm, channels, async () =>
+        new Uint8Array(await readFile(this.noiseModel)).buffer);
+      await writeFile(raw, cleaned.pcm);
+      await runBinary(this.ffmpeg, [
+        "-v", "error", ...cleanAudioInput(channels), "-i", raw, ...cleanAudioOutput, output,
       ]);
       const bytes = await readFile(output);
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);

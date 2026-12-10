@@ -31,7 +31,8 @@ export class ColorRenderer {
   texture: WebGLTexture | null = null;
   constructor() {
     const g = this.canvas.getContext("webgl", {
-      alpha: false,
+      alpha: true,
+      premultipliedAlpha: false,
       preserveDrawingBuffer: true,
     });
     if (!g) return;
@@ -51,7 +52,7 @@ export class ColorRenderer {
     const f = shader(
       g.FRAGMENT_SHADER,
       `precision mediump float;varying vec2 uv;uniform sampler2D image;uniform vec2 texel;uniform vec4 light;uniform vec4 color;uniform vec4 detail;uniform float vignette;
- void main(){vec3 original=texture2D(image,uv).rgb;vec3 neighbors=texture2D(image,uv+vec2(texel.x,0.0)).rgb+texture2D(image,uv-vec2(texel.x,0.0)).rgb+texture2D(image,uv+vec2(0.0,texel.y)).rgb+texture2D(image,uv-vec2(0.0,texel.y)).rgb;vec3 c=original+(original-neighbors*0.25)*(detail.x*1.7+detail.y*.7);c*=pow(2.0,light.x*2.0);float y=dot(c,vec3(.2126,.7152,.0722));c+=light.z*.35*pow(1.0-clamp(y,0.0,1.0),2.0);c+=light.w*.35*pow(clamp(y,0.0,1.0),2.0);c+=(c-vec3(.5))*light.y*.25;c-=color.w*.12;c.r+=color.x*.12+color.y*.03;c.b-=color.x*.12;c.g-=color.y*.1;float lum=dot(c,vec3(.2126,.7152,.0722));float sat=max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));c=mix(vec3(lum),c,1.0+color.z*(1.0-sat)*.8);vec3 sepia=vec3(dot(c,vec3(.393,.769,.189)),dot(c,vec3(.349,.686,.168)),dot(c,vec3(.272,.534,.131)));c=mix(c,sepia,detail.z*.5);c=mix(c,c*.75+vec3(.15),detail.w);vec2 pos=uv-vec2(.5);float edge=smoothstep(.16,.7,length(pos));c*=1.0-vignette*edge*.7;gl_FragColor=vec4(clamp(c,0.0,1.0),1.0);}`,
+ void main(){vec4 source=texture2D(image,uv);vec3 original=source.rgb;vec3 neighbors=texture2D(image,uv+vec2(texel.x,0.0)).rgb+texture2D(image,uv-vec2(texel.x,0.0)).rgb+texture2D(image,uv+vec2(0.0,texel.y)).rgb+texture2D(image,uv-vec2(0.0,texel.y)).rgb;vec3 c=original+(original-neighbors*0.25)*(detail.x*1.7+detail.y*.7);c*=pow(2.0,light.x*2.0);float y=dot(c,vec3(.2126,.7152,.0722));c+=light.z*.35*pow(1.0-clamp(y,0.0,1.0),2.0);c+=light.w*.35*pow(clamp(y,0.0,1.0),2.0);c+=(c-vec3(.5))*light.y*.25;c-=color.w*.12;c.r+=color.x*.12+color.y*.03;c.b-=color.x*.12;c.g-=color.y*.1;float lum=dot(c,vec3(.2126,.7152,.0722));float sat=max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));c=mix(vec3(lum),c,1.0+color.z*(1.0-sat)*.8);vec3 sepia=vec3(dot(c,vec3(.393,.769,.189)),dot(c,vec3(.349,.686,.168)),dot(c,vec3(.272,.534,.131)));c=mix(c,sepia,detail.z*.5);c=mix(c,c*.75+vec3(.15),detail.w);vec2 pos=uv-vec2(.5);float edge=smoothstep(.16,.7,length(pos));c*=1.0-vignette*edge*.7;gl_FragColor=vec4(clamp(c,0.0,1.0),source.a);}`,
     );
     const program = g.createProgram()!;
     g.attachShader(program, v);

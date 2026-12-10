@@ -136,3 +136,11 @@ license. Detection runs locally on existing text. Their copyright and permission
 notices are retained in LICENSES/franc-MIT.txt, LICENSES/trigram-utils-MIT.txt,
 LICENSES/n-gram-MIT.txt and LICENSES/collapse-white-space-MIT.txt and included in
 desktop distributions. Source: https://github.com/wooorm/franc.
+
+Audio cleanup includes the RNNoise 0.2 WebAssembly build distributed by
+@micdrop/rnnoise 0.1.0. The model runs on device. See
+[LICENSES/RNNoise-BSD-3-Clause.txt](LICENSES/RNNoise-BSD-3-Clause.txt)
+and [RNNoise upstream](https://github.com/xiph/rnnoise).
+
+Animated GIF decoding uses [omggif](https://github.com/deanm/omggif) under
+the [MIT license](LICENSES/omggif-MIT.txt).

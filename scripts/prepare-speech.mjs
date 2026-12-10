@@ -2,6 +2,7 @@ import "./prepare-ocr.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, copyFile, readFile, writeFile } from "node:fs/promises";
 await mkdir("public/speech", { recursive: true });
+await copyFile("node_modules/@micdrop/rnnoise/wasm/rnnoise.wasm", "public/speech/rnnoise.wasm");
 await copyFile(
   "node_modules/@ricky0123/vad-web/dist/silero_vad_legacy.onnx",
   "public/speech/silero_vad_legacy.onnx",

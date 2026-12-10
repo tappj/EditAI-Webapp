@@ -1,10 +1,13 @@
 import { LANE_LIMITS } from "./lanes.ts";
 import {
+  atTime,
   duration,
   newSegment,
   segmentDuration,
+  split,
   validate,
   type Document,
+  type Segment,
 } from "./model.ts";
 export type MediaTrack = "segments" | "audio" | "overlays";
 export type MediaDrop = { track: MediaTrack; time: number; lane?: number };
@@ -15,6 +18,22 @@ export function insertionIndex(doc: Document, time: number) {
     offset += segmentDuration(doc.segments[i]);
   }
   return doc.segments.length;
+}
+export function insertFootage(doc: Document, footage: Segment[], time?: number) {
+  const where = time === undefined ? null : atTime(doc, time);
+  if (!where) {
+    doc.segments.push(...footage);
+    return doc;
+  }
+  const { segment, index, sourceTime } = where;
+  if (sourceTime - segment.start < 0.1 || segment.end - sourceTime < 0.1) {
+    const edge = sourceTime - segment.start <= segment.end - sourceTime ? index : index + 1;
+    doc.segments.splice(edge, 0, ...footage);
+    return doc;
+  }
+  const inserted = split(doc, segment.id, sourceTime);
+  inserted.segments.splice(index + 1, 0, ...footage);
+  return inserted;
 }
 // Caller owns the cloned document: adding media is validated with the whole edit.
 export function placeSource(doc: Document, index: number, drop: MediaDrop) {

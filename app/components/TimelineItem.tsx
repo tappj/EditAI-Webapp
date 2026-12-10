@@ -22,6 +22,7 @@ export function TimelineItem({
   selected,
   highlighted,
   dragged,
+  editable,
   onBegin,
   onMove,
   onFinish,
@@ -42,6 +43,7 @@ export function TimelineItem({
   selected: string;
   highlighted: boolean;
   dragged: boolean;
+  editable: boolean;
   onBegin: (
     e: PointerEvent<HTMLElement>,
     track: Track,
@@ -60,6 +62,7 @@ export function TimelineItem({
       key={id}
       role="button"
       tabIndex={0}
+      data-timeline-item={id}
       aria-label={`${track === "segments" ? "Clip" : track} ${name}`}
       aria-pressed={selected === id || highlighted}
       className={`sequence-item ${track === "segments" ? "timeline-clip" : "layer-clip"} ${selected === id || highlighted ? "selected" : ""} ${dragged ? "drag-origin" : ""}`}
@@ -76,7 +79,7 @@ export function TimelineItem({
           e.preventDefault();
           onSelect(track, id, e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : undefined);
         }
-        if (e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
+        if (editable && e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
           e.preventDefault();
           try {
             onChange(
@@ -161,7 +164,7 @@ export function TimelineItem({
             </div>
           );
         })()}
-      <strong>{name}</strong>
+      {track === "texts" && <strong>{name}</strong>}
       <small>{stamp(end - start)}</small>
       {selected === id &&
         (["start", "end"] as const).map((edge) => (

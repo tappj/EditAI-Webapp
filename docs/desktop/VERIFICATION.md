@@ -973,3 +973,25 @@ app passed genuine session and MP4 export checks. The cleanup UI test exercised
 the real native processor, managed preview audio, and Undo on generated media.
 The native export test confirmed reduced rumble and preservation of the higher
 test tone in the exported file.
+
+## December 9, 2026 — EditAI 1.0.5
+
+The development-branch Desktop QA run 48444334417 passed web, macOS and
+Windows. On the separate PR run 48444393933, web and Windows passed and the
+ad-hoc macOS bundle failed strict signature verification with the resource-seal
+error seen in prior releases. The Developer ID-signed ZIP passed Apple
+notarization, stapling, Gatekeeper, and the packaged Publik self-test.
+
+GitHub Actions run 48444981963 assembled the branded DMG from the verified
+ZIP. Apple separately accepted the signed installer. The stapled DMG, ZIP and
+installed app matched the same app archive with SHA-256
+`29b2948677b8932ce51fd8000af43b7229011729d0c0f68b445dceb1b36baeea`.
+Gatekeeper and the genuine signed-in installed-app workflow passed, including
+native MP4 export. The installed renderer fixture verified two distinct GIF
+frames, center snapping, audio cleanup with the native processor, and Undo.
+A separate local Electron fixture verified both GIF frames in native MP4 output.
+
+The guarded publisher made v1.0.5 public with the notarized DMG, update ZIP,
+blockmap, manifest, corresponding FFmpeg source and SHA-256 checksums. The
+published installer and updater assets match the hashes recorded by the signing
+verifier. The installed-to-next-version updater flow was outside this run.

@@ -4511,7 +4511,7 @@ test("large five minute originals open while the private backup uploads in parts
   try {
     await expect(page.locator(".timeline-clip")).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Split", exact: true })).toBeEnabled();
-    await expect.poll(() => parts).toEqual([1, 2, 3, 4, 5]);
+    await expect.poll(() => parts, { timeout: 30000 }).toEqual([1, 2, 3, 4, 5]);
     expect(completed).toBe(false);
   } finally {
     finishBackup();

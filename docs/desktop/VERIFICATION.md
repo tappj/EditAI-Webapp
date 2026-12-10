@@ -1011,3 +1011,25 @@ disk-image notarization is pending because the locked Mac could no longer
 access its saved notarytool Keychain profile. The GitHub release remains a
 private draft and the homepage continues to serve the previous verified
 installer pending installed-app acceptance.
+
+## December 10, 2026 — EditAI 1.0.7
+
+This release bundles the storage and timeline changes from the staged 1.0.6
+build with immediate Eva clarification replies and recording-date import order.
+GitHub Actions run 48646674467 assembled the branded DMG from the exact
+Developer ID-signed, notarized ZIP. Apple separately accepted the signed DMG.
+Stapling, Gatekeeper, and the packaged Publik self-test passed. The DMG and
+installed app matched the signed app archive with SHA-256
+`c15d0152e4018488780d1cf46f3dea09a97fdf7c113c8416ae4aa585b4183e65`.
+
+On PR run 48646117909, Windows and web passed. The ad-hoc macOS bundle hit the
+existing strict resource-seal error. The development-branch macOS job passed.
+
+The installed build passed genuine sign-in and native MP4 export. Installed
+renderer fixtures passed for one-click Eva choice replies, Other focusing the
+composer, audio cleanup and Undo, and animated overlay playback and centering.
+The fixed-clock desktop QA run 48646848557 passed on macOS and Windows.
+
+The guarded publisher made v1.0.7 public. The notarized DMG, update ZIP,
+updater metadata, and blockmap match the signing verifier’s hashes. The
+installed-to-next-version update flow was outside this run.

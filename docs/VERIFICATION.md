@@ -4657,3 +4657,23 @@ backup completed without uploading test footage to the hosted bucket.
 
 The account fixture admitted edit 150, blocked edit 151, let an existing
 edit save at that limit, and rejected a 27 GB project.
+
+## December 10, 2026 — EditAI 1.0.7 Eva replies and import order
+
+GitHub PR #11 merged the shared changes. Sites version 223 deployed the
+matching source tree. Typecheck, both builds, 185 unit tests, and the 45 desktop
+contract tests passed locally. The four focused browser cases passed in both
+Chromium and WebKit on a fresh local Worker and the public site, covering
+immediate Eva choice replies, recording order, multi-track selection, large
+backup slicing, and overlapping first-cut speech jobs. The browser cases used
+fixture authentication and provider replies. An isolated local Electron run
+verified recording metadata order and immediate choice replies.
+
+The shared Eva allowance is 60 messages per hour. Speech-processing allowances
+were also raised. The desktop API fixture verifies the shared web/Mac quota,
+provider rate-limit messages, and provider retry timing without a second model
+request. A Windows run crossed an hourly boundary during the quota fixture.
+The fixture now uses a fixed clock.
+
+The website download manifest now lists the signed, notarized and installed-tested
+Mac 1.0.7 release. The fixed-clock macOS and Windows QA run also passed.

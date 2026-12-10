@@ -23,6 +23,16 @@ export class ApiError extends Error {
     this.url = url;
   }
 }
+export function providerRateLimit(response: Response, providerName: "Publik" | "OpenAI") {
+  const header = response.headers.get("retry-after")?.trim();
+  const now = Date.now();
+  const retryAt = header && /^\d+$/.test(header) ? now + Number(header) * 1000 :
+    header ? Date.parse(header) : NaN;
+  return Object.assign(new ApiError(429,
+    `${providerName} reached a request or usage limit. Your work is saved.`), {
+    retryAt: Number.isFinite(retryAt) && retryAt > now ? retryAt : undefined,
+  });
+}
 export async function publik(
   path: string,
   key: string,
@@ -39,6 +49,7 @@ export async function publik(
     signal: AbortSignal.timeout(timeout),
   });
   const b: any = await r.json().catch(() => ({}));
+  if (r.status === 429) throw providerRateLimit(r, "Publik");
   if (!r.ok)
     throw new ApiError(
       r.status,

@@ -995,3 +995,19 @@ The guarded publisher made v1.0.5 public with the notarized DMG, update ZIP,
 blockmap, manifest, corresponding FFmpeg source and SHA-256 checksums. The
 published installer and updater assets match the hashes recorded by the signing
 verifier. The installed-to-next-version updater flow was outside this run.
+
+## December 9, 2026 — EditAI 1.0.6
+
+The local Electron build imported a 3 GB, ten-minute video into the native
+store and passed the shared timeline interaction check. Development-branch
+Desktop QA run 48474077752 passed on macOS and Windows. PR run 48474248110
+passed web and Windows but hit the existing ad-hoc macOS resource-seal
+failure. The separate Developer ID-signed release archive passed Apple
+notarization, stapling, Gatekeeper and the packaged Publik self-test.
+
+GitHub Actions run 48475031663 assembled the branded installer from the
+verified ZIP. The disk image was downloaded and Developer ID signed. Final
+disk-image notarization is pending because the locked Mac could no longer
+access its saved notarytool Keychain profile. The GitHub release remains a
+private draft and the homepage continues to serve the previous verified
+installer pending installed-app acceptance.

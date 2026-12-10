@@ -3139,3 +3139,37 @@ html.preview-rotating * {
   cursor: move;
   touch-action: none;
 }
+
+.eva-choices {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.eva-choices > button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  line-height: 1.4;
+}
+.eva-choices > button:hover:enabled {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--panel) 88%, var(--blue));
+}
+.eva-choice-letter {
+  flex: 0 0 1.4em;
+  color: var(--blue);
+  font-weight: 700;
+  text-align: center;
+}
+.eva-choices > .eva-choice-other {
+  width: fit-content;
+  min-width: 58px;
+  justify-content: center;
+}

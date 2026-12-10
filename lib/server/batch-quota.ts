@@ -137,6 +137,14 @@ export const requireBatchScope = (allowed: boolean) => {
 type Bucket = "upload" | "audio-upload" | "transcription" |
   "speech-recognition" | "speech-refinement" | "ai-generation";
 
+// A 50-clip import can require a job per clip and many speech sections.
+export const speechRequestLimits = {
+  "audio-upload": 120,
+  transcription: 120,
+  "speech-recognition": 1200,
+  "speech-refinement": 350,
+} as const;
+const speechLimitMessage = "EditAI’s speech-processing limit was reached. Your work is saved.";
 // Keep room for transfer retries and word-timing recovery across long sources.
 const batchLimits: Record<Bucket, number> = {
   upload: 120,
@@ -153,5 +161,6 @@ export function limitFeature(
   return batch
     ? limit(db, "batch:" + bucket + ":" + owner, batchLimits[bucket], 3600,
       "EditAI’s batch request limit was reached. Your work is saved.")
-    : limit(db, bucket + ":" + owner, regularMax, 3600);
+    : limit(db, bucket + ":" + owner, regularMax, 3600,
+      bucket in speechRequestLimits ? speechLimitMessage : undefined);
 }

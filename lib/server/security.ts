@@ -106,7 +106,8 @@ export async function limit(
     });
 }
 
-export const evaLimitMessage = "You’ve reached Eva’s limit of 20 messages per hour. Try again when the limit resets.";
+export const evaMessagesPerHour = 60;
+export const evaLimitMessage = `You’ve reached EditAI’s limit of ${evaMessagesPerHour} Eva messages per hour. Your work is saved.`;
 
 export function evaLimitPrefix(owner: string) {
   return "eva-message:" + owner + ":";
@@ -118,8 +119,8 @@ export async function claimEvaMessage(db: D1Database, owner: string, now = Date.
   const expires = Math.ceil(now / 1000) + 3600;
   // The test and insert are one atomic SQLite write across concurrent requests.
   const row = await db.prepare(
-    "INSERT INTO limits (id,count,expires_at) SELECT ?,1,? WHERE (SELECT COUNT(*) FROM limits WHERE id>=? AND id<? AND expires_at>?)<20 RETURNING id",
-  ).bind(prefix + crypto.randomUUID(), expires, prefix, prefix + "~", second).first<{ id: string }>();
+    "INSERT INTO limits (id,count,expires_at) SELECT ?,1,? WHERE (SELECT COUNT(*) FROM limits WHERE id>=? AND id<? AND expires_at>?)<? RETURNING id",
+  ).bind(prefix + crypto.randomUUID(), expires, prefix, prefix + "~", second, evaMessagesPerHour).first<{ id: string }>();
   if (row) return;
   const oldest = await db.prepare(
     "SELECT MIN(expires_at) AS expires FROM limits WHERE id>=? AND id<? AND expires_at>?",

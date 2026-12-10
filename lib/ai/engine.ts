@@ -2,7 +2,7 @@ import { confidentialityGuidance, assertNoPrivateInstructions } from "./confiden
 import { ownerGeneration, generationDatabase, assertAiOwner } from "./lifecycle.ts";
 import { languageNames, validLanguage } from "../editor/language.ts";
 import { defaultReferenceRequest } from "./reference-intent.ts";
-import { ApiError, safePublikURL, MODELS } from "../server/publik.ts";
+import { ApiError, providerRateLimit, safePublikURL, MODELS } from "../server/publik.ts";
 import { hash } from "../server/security.ts";
 import { editCheckpoint } from "../server/edit-checkpoints.ts";
 import { modelAnswer } from "../server/model-answer.ts";
@@ -162,6 +162,8 @@ import type { AiContext, AiEngine } from "../server/ai-contract.ts";
       elapsedMs: Date.now() - started,
       finishReason: b.choices?.[0]?.finish_reason ?? null,
     }));
+    if (r.status === 429)
+      throw providerRateLimit(r, s.choice === "own_key" ? "OpenAI" : "Publik");
     if (!r.ok)
       throw new ApiError(
         r.status,

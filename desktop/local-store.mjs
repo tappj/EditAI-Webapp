@@ -1,3 +1,4 @@
+import { FILE_STORAGE_ERROR, MEDIA_FILE_BYTES } from "../lib/editor/storage-limits.mjs";
 import { DatabaseSync } from "node:sqlite";
 import {
   mkdirSync,
@@ -80,10 +81,10 @@ export class LocalStore {
       stat = statSync(resolved);
     if (
       !stat.isFile() ||
-      stat.size > 1024 ** 3 ||
+      stat.size > MEDIA_FILE_BYTES ||
       !/^(video|audio|image)\//.test(mime)
     )
-      throw Error("Choose a supported media file under 1 GB.");
+      throw Error(FILE_STORAGE_ERROR);
     this.database
       .prepare(
         "INSERT INTO native_media VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,name=excluded.name,mime=excluded.mime,managed=excluded.managed",
@@ -100,8 +101,8 @@ export class LocalStore {
       throw Error("Invalid media request.");
     const input = realpathSync(path);
     const stat = statSync(input);
-    if (!stat.isFile() || stat.size > 1024 ** 3)
-      throw Error("Choose a supported media file under 1 GB.");
+    if (!stat.isFile() || stat.size > MEDIA_FILE_BYTES)
+      throw Error(FILE_STORAGE_ERROR);
     const directory = join(this.directory, "media");
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const destination = join(directory, id);
@@ -141,7 +142,7 @@ export class LocalStore {
     return r.path;
   }
   async save(id, bytes, mime) {
-    if (!uuid(id) || bytes.byteLength > 1024 ** 3)
+    if (!uuid(id) || bytes.byteLength > MEDIA_FILE_BYTES)
       throw Error("Invalid media.");
     const directory = join(this.directory, "media");
     await mkdir(directory, { recursive: true });
@@ -214,7 +215,7 @@ export class LocalBucket {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
   file(key) {
-    if (!/^[a-f0-9]{64}\/[a-f0-9-]{36}(?:\.alignment)?$/.test(key))
+    if (!/^[a-f0-9]{64}\/[a-f0-9-]{36}(?:\.(?:alignment|[a-f0-9-]{36}))?$/.test(key))
       throw Error("Invalid backup ID.");
     return join(this.directory, key.replace("/", "-"));
   }
@@ -232,7 +233,9 @@ export class LocalBucket {
       : null;
   }
   async delete(key) {
-    const file = this.file(key);
-    if (existsSync(file)) unlinkSync(file);
+    for (const item of Array.isArray(key) ? key : [key]) {
+      const file = this.file(item);
+      if (existsSync(file)) unlinkSync(file);
+    }
   }
 }

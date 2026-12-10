@@ -1,3 +1,5 @@
+import { assetKey, removeMedia, storedAsset, uploadMedia } from "./media-storage";
+import { ACCOUNT_PROJECTS, PROJECT_COUNT_ERROR, PROJECT_MEDIA_BYTES, PROJECT_STORAGE_ERROR, projectMediaBytes } from "../editor/storage-limits.mjs";
 import { SUPPORT_BODY_BYTES } from "../support-attachments";
 import { onboardingDisplayName } from "../editor/profile";
 import * as defaultPublik from "./publik";
@@ -754,17 +756,27 @@ export function createApi(
           throw new ApiError(400, "This project document is invalid.");
         }
         const prior = await db
-          .prepare("SELECT owner FROM projects WHERE id=?")
+          .prepare("SELECT owner,document FROM projects WHERE id=?")
           .bind(b.id)
-          .first<{ owner: string }>();
+          .first<{ owner: string; document: string }>();
         if (prior && prior.owner !== owner)
           throw new ApiError(404, "Project not found.");
-        await db
+        const bytes = projectMediaBytes(b.document.sources);
+        if (bytes > PROJECT_MEDIA_BYTES &&
+          (!prior || bytes > projectMediaBytes(JSON.parse(prior.document).sources)))
+          throw new ApiError(413, PROJECT_STORAGE_ERROR);
+        const saved = await db
           .prepare(
-            "INSERT INTO projects (id,owner,title,document,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,document=excluded.document,updated_at=excluded.updated_at WHERE projects.owner=excluded.owner",
+            `INSERT INTO projects (id,owner,title,document,updated_at)
+             SELECT ?,?,?,?,?
+             WHERE EXISTS (SELECT 1 FROM projects WHERE id=? AND owner=?)
+               OR (SELECT COUNT(*) FROM projects WHERE owner=?)<?
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title,document=excluded.document,updated_at=excluded.updated_at
+             WHERE projects.owner=excluded.owner`,
           )
-          .bind(b.id, owner, b.title, JSON.stringify(b.document), Date.now())
+          .bind(b.id, owner, b.title, JSON.stringify(b.document), Date.now(), b.id, owner, owner, ACCOUNT_PROJECTS)
           .run();
+        if (!saved.meta.changes) throw new ApiError(409, PROJECT_COUNT_ERROR);
         return result({ ok: true });
       }
       if (path.startsWith("projects/") && req.method === "DELETE") {
@@ -789,34 +801,28 @@ export function createApi(
           );
           for (const source of JSON.parse(old.document).sources || []) {
             if (used.has(source.id)) continue;
-            await env.BUCKET?.delete(owner + "/" + source.id);
-            await env.BUCKET?.delete(owner + "/" + source.id + ".alignment");
-            await db
-              .prepare("DELETE FROM assets WHERE id=? AND owner=?")
-              .bind(source.id, owner)
-              .run();
+            await removeMedia(db, env.BUCKET, owner, source.id);
           }
         }
         return result({ ok: true });
       }
       if (path === "account" && req.method === "DELETE") {
         await deleteAiOwner(db, owner);
-        const rows = await db
-          .prepare("SELECT id FROM assets WHERE owner=?")
-          .bind(owner)
-          .all<{ id: string }>();
-        for (const a of rows.results) {
-          await env.BUCKET?.delete(owner + "/" + a.id);
-          await env.BUCKET?.delete(owner + "/" + a.id + ".alignment");
-        }
-        const speechSources = await db
-          .prepare("SELECT DISTINCT source_id FROM speech_jobs WHERE owner=?")
-          .bind(owner)
-          .all<{ source_id: string }>();
-        for (const row of speechSources.results)
-          await env.BUCKET?.delete(owner + "/" + row.source_id + ".alignment");
+        const uploads = await db.prepare("SELECT id,token,upload_id FROM asset_uploads WHERE owner=?")
+          .bind(owner).all<{ id: string; token: string; upload_id: string | null }>();
+        const rows = await db.prepare("SELECT id FROM assets WHERE owner=?")
+          .bind(owner).all<{ id: string }>();
+        const speechSources = await db.prepare("SELECT DISTINCT source_id FROM speech_jobs WHERE owner=?")
+          .bind(owner).all<{ source_id: string }>();
+        const originals = new Map(uploads.results.map((row) => [row.id, row.token]));
+        const keys = new Set([
+          ...uploads.results.map((row) => assetKey(owner, row.id, row.token)),
+          ...rows.results.flatMap(({ id }) => [assetKey(owner, id, originals.get(id)), owner + "/" + id + ".alignment"]),
+          ...speechSources.results.map((row) => owner + "/" + row.source_id + ".alignment"),
+        ]);
         await db.batch([
           db.prepare("DELETE FROM assets WHERE owner=?").bind(owner),
+          db.prepare("DELETE FROM asset_uploads WHERE owner=?").bind(owner),
           db.prepare("DELETE FROM limits WHERE id>=? AND id<?")
             .bind(batchAdmissionPrefix(owner), batchAdmissionPrefix(owner) + "~"),
           db.prepare("DELETE FROM limits WHERE id>=? AND id<?")
@@ -830,6 +836,14 @@ export function createApi(
             .bind(owner),
           db.prepare("DELETE FROM sessions WHERE owner=?").bind(owner),
         ]);
+        for (const row of uploads.results) {
+          if (row.upload_id && env.BUCKET)
+            await env.BUCKET.resumeMultipartUpload(assetKey(owner, row.id, row.token), row.upload_id)
+              .abort().catch(() => {});
+        }
+        const objects = [...keys];
+        for (let i = 0; i < objects.length; i += 1000)
+          await env.BUCKET?.delete(objects.slice(i, i + 1000));
         return result({ ok: true }, 200, [
           `${cookieName}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure`,
           connectionHeader(req),
@@ -841,81 +855,22 @@ export function createApi(
         const id = path.split("/")[1];
         if (!/^[a-f0-9-]{36}$/.test(id))
           throw new ApiError(400, "Invalid media ID.");
+        const action = new URL(req.url).searchParams.get("upload");
+        if (batch) requireBatchScope(batch.sources.includes(id) && (req.method !== "DELETE" || action === "abort"));
+        if (action || req.method === "PUT") {
+          if (!action || action === "start") await limitFeature(db, owner, "upload", 180, batch);
+          return result(await uploadMedia(db, env.BUCKET, owner, id, req, s.id));
+        }
         if (req.method === "DELETE") {
-          const asset = await db
-            .prepare("SELECT mime,bytes FROM assets WHERE id=? AND owner=?")
-            .bind(id, owner)
-            .first();
-          if (!asset) return result({ ok: true });
-          const projects = await db
-            .prepare("SELECT document FROM projects WHERE owner=?")
-            .bind(owner)
-            .all<{ document: string }>();
-          if (
-            projects.results.some((p) =>
-              JSON.parse(p.document).sources.some(
-                (s: { id: string }) => s.id === id,
-              ),
-            )
-          )
+          const projects = await db.prepare("SELECT document FROM projects WHERE owner=?")
+            .bind(owner).all<{ document: string }>();
+          if (projects.results.some((p) =>
+            JSON.parse(p.document).sources.some((s: { id: string }) => s.id === id)))
             return result({ ok: true, retained: true });
-          await env.BUCKET.delete(owner + "/" + id);
-          await env.BUCKET.delete(owner + "/" + id + ".alignment");
-          await db
-            .prepare("DELETE FROM assets WHERE id=? AND owner=?")
-            .bind(id, owner)
-            .run();
+          await removeMedia(db, env.BUCKET, owner, id);
           return result({ ok: true });
         }
-        if (req.method === "PUT") {
-          if (batch) requireBatchScope(batch.sources.includes(id));
-          await limitFeature(db, owner, "upload", 60, batch);
-          const size = Number(req.headers.get("content-length"));
-          if (!size || size > 100 * 1024 * 1024)
-            throw new ApiError(
-              413,
-              "Private cloud storage supports files up to 100 MB.",
-            );
-          const quota = await db
-            .prepare("SELECT SUM(bytes) AS bytes FROM assets WHERE owner=?")
-            .bind(owner)
-            .first<{ bytes: number }>();
-          const existingAsset = await db
-            .prepare("SELECT owner,bytes FROM assets WHERE id=?")
-            .bind(id)
-            .first<{ owner: string; bytes: number }>();
-          if (existingAsset && existingAsset.owner !== owner)
-            throw new ApiError(404, "Media not found.");
-          if (
-            (quota?.bytes || 0) - (existingAsset?.bytes || 0) + size >
-            500 * 1024 * 1024
-          )
-            throw new ApiError(
-              413,
-              "Cloud storage limit is 500 MB. Delete old projects first.",
-            );
-          const mime =
-            req.headers.get("content-type") || "application/octet-stream";
-          if (!/^(video|audio|image)\//.test(mime))
-            throw new ApiError(400, "Unsupported media type.");
-          const name = decodeURIComponent(
-            req.headers.get("x-file-name") || "Media",
-          ).slice(0, 200);
-          await env.BUCKET.put(owner + "/" + id, req.body, {
-            httpMetadata: { contentType: mime },
-          });
-          await db
-            .prepare(
-              "INSERT INTO assets (id,owner,name,bytes,mime,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes,mime=excluded.mime,name=excluded.name WHERE assets.owner=excluded.owner",
-            )
-            .bind(id, owner, name, size, mime, Date.now())
-            .run();
-          return result({ ok: true });
-        }
-        const a = await db
-          .prepare("SELECT mime,bytes FROM assets WHERE id=? AND owner=?")
-          .bind(id, owner)
-          .first<{ mime: string; bytes: number }>();
+        const a = await storedAsset(db, owner, id);
         if (!a) throw new ApiError(404, "Media not found.");
         const headers = new Headers({
           "content-type": a.mime,
@@ -954,7 +909,7 @@ export function createApi(
           headers.set("content-range", `bytes ${start}-${end}/${a.bytes}`);
           headers.set("content-length", String(requested.length));
         }
-        const o = await env.BUCKET.get(owner + "/" + id, { range: requested });
+        const o = await env.BUCKET.get(assetKey(owner, id, a.token), { range: requested });
         if (!o) throw new ApiError(404, "Media not found.");
         return new Response(o.body, { status: requested ? 206 : 200, headers });
       }

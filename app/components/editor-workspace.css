@@ -707,20 +707,35 @@
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
-.sequence-ruler:before {
-  content: "TRACKS";
+.timeline-zoom {
   position: sticky;
   left: 0;
-  display: block;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   width: 112px;
   height: 27px;
-  padding: 7px 12px;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 1px;
   background: var(--bg);
-  border-right: 1px solid var(--border);
-  z-index: 2;
+  cursor: default;
+}
+.timeline-zoom .icon-button {
+  width: 29px;
+  height: 25px;
+  border-radius: 4px;
+}
+.timeline-marquee {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  border: 1px solid var(--blue);
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+}
+.inspector-selection-status {
+  padding: 10px 16px;
+  color: var(--muted);
+  font-size: 13px;
 }
 .sequence-ruler span {
   top: 8px;
@@ -1240,13 +1255,8 @@
   color: white;
 }
 .is-editor .sequence-ruler,
-.is-editor .sequence-ruler:before,
 .is-editor .track-label {
   border: 0;
-}
-.is-editor .sequence-ruler:before {
-  box-sizing: border-box;
-  height: 27px;
 }
 .is-editor .sequence-row {
   background: transparent;
@@ -1273,18 +1283,6 @@
 .is-editor .sequence-item .clip-frames span {
   background-size: auto 100%;
   background-repeat: repeat-x;
-}
-.is-editor .sequence-item.timeline-clip strong,
-.is-editor .overlay-row .sequence-item strong {
-  position: absolute;
-  left: 12px;
-  top: 4px;
-  max-width: calc(100% - 24px);
-  padding: 2px 4px;
-  background: #101216b8;
-  color: white;
-  border-radius: 3px;
-  z-index: 1;
 }
 .is-editor .sequence-item.timeline-clip small,
 .is-editor .overlay-row .sequence-item small {

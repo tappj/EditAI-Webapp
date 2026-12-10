@@ -1,11 +1,11 @@
 "use client";
 import { t as uiText } from "@/lib/editor/i18n";
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { assignLanes, LANE_LIMITS } from "@/lib/editor/lanes";
 import { createPortal } from "react-dom";
 import { insertionIndex, type MediaDrop } from "@/lib/editor/placement";
-import { Music, Plus, Subtitles, Layers, Film } from "lucide-react";
+import { Film, Layers, Maximize2, Minus, Music, Plus, Subtitles } from "lucide-react";
 import {
   duration,
   segmentDuration,
@@ -15,9 +15,21 @@ import {
 import { snapTimelineDelta } from "@/lib/editor/snapping";
 import { gestureEdit, type Track } from "@/lib/editor/timeline";
 
+import { IconButton } from "./ui";
 import { TimelineItem } from "./TimelineItem";
 import { ClipFrames } from "./ClipFrames";
 const TRACK_HEADER = 112;
+const END_SPACE = 54;
+const MAX_ZOOM = 160;
+type SelectionPoint = { x: number; y: number };
+type SelectionBox = { left: number; top: number; width: number; height: number };
+type Marquee = {
+  origin: SelectionPoint;
+  started: boolean;
+  additive: boolean;
+  item?: { track: Track; id: string };
+  items?: { id: string; left: number; right: number; top: number; bottom: number }[];
+};
 function captionTracks(doc: Document) {
   const items = doc.texts
     .map((t) => ({ ...t, ...textTiming(doc, t) }))
@@ -45,6 +57,7 @@ type Props = {
   onSeek: (time: number) => void;
   onSelect: (track: Track, id: string, selection?: "toggle" | "range") => void;
   onDeselect: () => void;
+  onSelectItems: (ids: Iterable<string>) => void;
   onChange: (doc: Document) => void;
   onAdd: () => void;
   onAddAudio: () => void;
@@ -64,6 +77,7 @@ export function EditorTimeline({
   onSeek,
   onSelect,
   onDeselect,
+  onSelectItems,
   onChange,
   onAdd,
   onAddAudio,
@@ -76,9 +90,9 @@ export function EditorTimeline({
 }: Props) {
   const [zoom, setZoom] = useState(48);
   const zoomRef = useRef(zoom);
-  useEffect(() => {
-    zoomRef.current = zoom;
-  }, [zoom]);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [marqueePreview, setMarqueePreview] = useState<{ box: SelectionBox; ids: Set<string> } | null>(null);
+  const marquee = useRef<Marquee | null>(null);
   const [draft, setDraft] = useState<Document | null>(null);
   const [trimPreview, setTrimPreview] = useState<{
     base: Document;
@@ -117,6 +131,10 @@ export function EditorTimeline({
   } | null>(null);
   useEffect(() => {
     const cancel = () => {
+      if (marquee.current) {
+        marquee.current = null;
+        setMarqueePreview(null);
+      }
       if (!gesture.current) return;
       gesture.current = null;
       setDraft(null);
@@ -140,48 +158,60 @@ export function EditorTimeline({
     () => assignLanes(shown.overlays, 7),
     [shown.overlays],
   );
+  const availableWidth = Math.max(1, viewportWidth - TRACK_HEADER - END_SPACE);
+  const fitZoom = Math.min(MAX_ZOOM, availableWidth / Math.max(total, 0.1));
+  const minZoom = viewportWidth ? Math.min(8, fitZoom) : 8;
+  const zoomFrame = useRef(0);
   const firstDuration = useRef(duration(doc));
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;
+    let initialized = false;
     const observer = new ResizeObserver(() => {
-      if (el.clientWidth > TRACK_HEADER + 80) {
-        setZoom(
-          Math.min(
-            160,
-            Math.max(
-              8,
-              (el.clientWidth - TRACK_HEADER - 60) / firstDuration.current,
-            ),
-          ),
-        );
-        observer.disconnect();
+      setViewportWidth(el.clientWidth);
+      if (!initialized && el.clientWidth > TRACK_HEADER + END_SPACE) {
+        initialized = true;
+        const next = Math.min(MAX_ZOOM, Math.max(8,
+          (el.clientWidth - TRACK_HEADER - END_SPACE) / Math.max(firstDuration.current, 0.1),
+        ));
+        zoomRef.current = next;
+        setZoom(next);
       }
     });
     observer.observe(el);
-    let frame = 0;
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(zoomFrame.current);
+    };
+  }, []);
+
+  const zoomAt = useCallback((target: number, clientX?: number) => {
+    const el = viewport.current;
+    if (!el) return;
+    const old = zoomRef.current;
+    const next = Math.min(MAX_ZOOM, Math.max(minZoom, target));
+    const localX = clientX === undefined
+      ? (TRACK_HEADER + el.clientWidth) / 2
+      : Math.max(TRACK_HEADER, clientX - el.getBoundingClientRect().left);
+    const time = (el.scrollLeft + localX - TRACK_HEADER) / old;
+    zoomRef.current = next;
+    setZoom(next);
+    cancelAnimationFrame(zoomFrame.current);
+    zoomFrame.current = requestAnimationFrame(() => {
+      el.scrollLeft = Math.max(0, TRACK_HEADER + time * next - localX);
+    });
+  }, [minZoom]);
+
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
     let gestureScale = 1;
     let nativeGesture = false;
-    function zoomAt(ratio: number, clientX: number) {
-      const old = zoomRef.current;
-      const next = Math.min(160, Math.max(8, old * ratio));
-      const localX = Math.max(
-        TRACK_HEADER,
-        clientX - el!.getBoundingClientRect().left,
-      );
-      const time = (el!.scrollLeft + localX - TRACK_HEADER) / old;
-      zoomRef.current = next;
-      setZoom(next);
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        el!.scrollLeft = Math.max(0, TRACK_HEADER + time * next - localX);
-      });
-    }
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       if (!nativeGesture)
-        zoomAt(Math.exp(-event.deltaY * 0.008), event.clientX);
+        zoomAt(zoomRef.current * Math.exp(-event.deltaY * 0.008), event.clientX);
     };
     const startGesture = (event: Event) => {
       event.preventDefault();
@@ -192,7 +222,7 @@ export function EditorTimeline({
       event.preventDefault();
       const gesture = event as Event & { scale: number; clientX: number };
       if (gesture.scale > 0) {
-        zoomAt(gesture.scale / gestureScale, gesture.clientX);
+        zoomAt(zoomRef.current * gesture.scale / gestureScale, gesture.clientX);
         gestureScale = gesture.scale;
       }
     };
@@ -204,16 +234,14 @@ export function EditorTimeline({
     el.addEventListener("gesturechange", changeGesture, { passive: false });
     el.addEventListener("gestureend", endGesture);
     return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
       el.removeEventListener("wheel", wheel);
       el.removeEventListener("gesturestart", startGesture);
       el.removeEventListener("gesturechange", changeGesture);
       el.removeEventListener("gestureend", endGesture);
     };
-  }, []);
+  }, [zoomAt]);
   const pixels = zoom,
-    width = Math.max(300, total * pixels);
+    width = Math.max(Math.min(300, availableWidth), total * pixels);
   const stationaryTime = playing ? 0 : playhead;
   useEffect(() => {
     let frame = 0;
@@ -332,6 +360,76 @@ export function EditorTimeline({
     onSeek(time);
   }
 
+  function timelinePoint(e: PointerEvent<HTMLElement>) {
+    const bounds = viewport.current!.getBoundingClientRect();
+    const board = content.current!.getBoundingClientRect();
+    return {
+      x: Math.max(bounds.left + TRACK_HEADER, Math.min(bounds.right, e.clientX)) - board.left,
+      y: Math.max(bounds.top + 28, Math.min(bounds.bottom, e.clientY)) - board.top,
+    };
+  }
+
+  function beginMarquee(e: PointerEvent<HTMLElement>, item?: Marquee["item"]) {
+    e.preventDefault();
+    viewport.current!.setPointerCapture(e.pointerId);
+    marquee.current = {
+      origin: timelinePoint(e),
+      started: false,
+      additive: e.shiftKey || e.metaKey || e.ctrlKey,
+      item,
+    };
+  }
+
+  function selectionAt(e: PointerEvent<HTMLElement>) {
+    const current = marquee.current;
+    if (!current) return null;
+    const point = timelinePoint(e);
+    const { origin } = current;
+    if (!current.started && Math.hypot(point.x - origin.x, point.y - origin.y) < 4) return null;
+    current.started = true;
+    const left = Math.min(point.x, origin.x);
+    const top = Math.min(point.y, origin.y);
+    const right = Math.max(point.x, origin.x);
+    const bottom = Math.max(point.y, origin.y);
+    const previous = highlighted.size ? highlighted : selected ? [selected] : [];
+    const ids = new Set(current.additive ? previous : []);
+    if (!current.items) {
+      const board = content.current!.getBoundingClientRect();
+      current.items = Array.from(
+        content.current!.querySelectorAll<HTMLElement>("[data-timeline-item]"),
+        (item) => {
+          const rect = item.getBoundingClientRect();
+          return {
+            id: item.dataset.timelineItem!,
+            left: rect.left - board.left,
+            right: rect.right - board.left,
+            top: rect.top - board.top,
+            bottom: rect.bottom - board.top,
+          };
+        },
+      );
+    }
+    for (const item of current.items) {
+      if (item.left <= right && item.right >= left && item.top <= bottom && item.bottom >= top)
+        ids.add(item.id);
+    }
+    return { box: { left, top, width: right - left, height: bottom - top }, ids };
+  }
+
+  function finishMarquee(e: PointerEvent<HTMLElement>) {
+    const current = marquee.current;
+    if (!current) return;
+    const preview = selectionAt(e);
+    marquee.current = null;
+    setMarqueePreview(null);
+    if (preview) onSelectItems(preview.ids);
+    else if (current.item) onSelect(current.item.track, current.item.id, "range");
+    else {
+      onDeselect();
+      seek(e);
+    }
+  }
+
   function begin(
     e: PointerEvent<HTMLElement>,
     track: Track,
@@ -340,9 +438,13 @@ export function EditorTimeline({
   ) {
     if (e.button !== 0) return;
     e.stopPropagation();
-    if (mode === "move" && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+    if (mode === "move" && e.shiftKey) {
+      beginMarquee(e, { track, id });
+      return;
+    }
+    if (mode === "move" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      onSelect(track, id, e.shiftKey ? "range" : "toggle");
+      onSelect(track, id, "toggle");
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -512,9 +614,10 @@ export function EditorTimeline({
         baseDoc={doc}
         urls={urls}
         pixels={pixels}
-        selected={selected}
-        highlighted={highlighted.has(id)}
+        selected={marqueePreview ? "" : selected}
+        highlighted={(marqueePreview?.ids ?? highlighted).has(id)}
         dragged={dragView?.id === id}
+        editable={highlighted.size < 2}
         onBegin={begin}
         onMove={move}
         onFinish={finish}
@@ -530,7 +633,9 @@ export function EditorTimeline({
     (a, s) => [...a, (a.at(-1) ?? 0) + segmentDuration(s)],
     [0],
   );
-  const step = pixels < 20 ? 10 : pixels < 50 ? 5 : pixels < 100 ? 2 : 1;
+  const roughStep = 56 / pixels;
+  const scale = 10 ** Math.floor(Math.log10(roughStep));
+  const step = Math.max(1, scale * ([1, 2, 5, 10].find((n) => n * scale >= roughStep) ?? 10));
   return (
     <div className="sequence-editor">
       <div
@@ -543,8 +648,23 @@ export function EditorTimeline({
             )
           )
             return;
-          onDeselect();
-          seek(e);
+          if (e.button !== 0) return;
+          if (e.pointerType === "touch") {
+            onDeselect();
+            seek(e);
+          } else beginMarquee(e);
+        }}
+        onPointerMove={(e) => {
+          if (marquee.current) setMarqueePreview(selectionAt(e));
+        }}
+        onPointerUp={finishMarquee}
+        onPointerCancel={() => {
+          marquee.current = null;
+          setMarqueePreview(null);
+        }}
+        onLostPointerCapture={() => {
+          marquee.current = null;
+          setMarqueePreview(null);
         }}
         onDragOver={(e) => {
           if (
@@ -578,7 +698,7 @@ export function EditorTimeline({
           ref={content}
           style={
             {
-              width: width + TRACK_HEADER + 54,
+              width: width + TRACK_HEADER + END_SPACE,
               "--track-width": `${total * pixels}px`,
             } as React.CSSProperties
           }
@@ -586,14 +706,26 @@ export function EditorTimeline({
           <div
             className="sequence-ruler"
             onPointerDown={(e) => {
+              if ((e.target as HTMLElement).closest("button")) return;
               e.currentTarget.setPointerCapture(e.pointerId);
               onDeselect();
               seek(e);
             }}
             onPointerMove={(e) => {
-              if (e.buttons === 1) seek(e);
+              if (e.currentTarget.hasPointerCapture(e.pointerId) && e.buttons === 1) seek(e);
             }}
           >
+            <div className="timeline-zoom">
+              <IconButton label={uiText("Zoom out timeline")} disabled={zoom <= minZoom} onClick={() => zoomAt(zoom / 1.5)}>
+                <Minus size={15} />
+              </IconButton>
+              <IconButton label={uiText("Fit timeline to view")} onClick={() => zoomAt(fitZoom)}>
+                <Maximize2 size={14} />
+              </IconButton>
+              <IconButton label={uiText("Zoom in timeline")} disabled={zoom >= MAX_ZOOM} onClick={() => zoomAt(zoom * 1.5)}>
+                <Plus size={15} />
+              </IconButton>
+            </div>
             {Array.from({ length: Math.floor(total / step) + 1 }, (_, i) => (
               <span key={i} style={{ left: TRACK_HEADER + i * step * pixels }}>
                 {stamp(i * step)}
@@ -666,8 +798,8 @@ export function EditorTimeline({
             })}
             <button
               className="sequence-add"
-              aria-label={uiText("Append media")}
-              title={uiText("Append media")}
+              aria-label={uiText("Add footage")}
+              title={uiText("Add footage")}
               style={{ left: TRACK_HEADER + total * pixels + 6 }}
               onClick={onAdd}
             >
@@ -758,6 +890,7 @@ export function EditorTimeline({
                   )}
               </div>
             ))}
+          {marqueePreview && <div className="timeline-marquee" aria-hidden="true" style={marqueePreview.box} />}
           <div
             ref={cursor}
             className="sequence-playhead"
@@ -828,18 +961,15 @@ export function EditorTimeline({
               if ("sourceIndex" in item) {
                 const source = doc.sources[item.sourceIndex];
                 return (
-                  <>
-                    {source.kind !== "audio" && (
-                      <ClipFrames
-                        library
-                        url={urls[source.id]}
-                        start={0}
-                        end={source.duration}
-                        image={source.kind === "image"}
-                      />
-                    )}
-                    <strong>{source.name}</strong>
-                  </>
+                  source.kind === "audio" ? <Music size={16} /> : (
+                    <ClipFrames
+                      library
+                      url={urls[source.id]}
+                      start={0}
+                      end={source.duration}
+                      image={source.kind === "image"}
+                    />
+                  )
                 );
               }
               return (

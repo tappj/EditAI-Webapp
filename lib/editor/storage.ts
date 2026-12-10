@@ -1,3 +1,6 @@
+import {
+  ACCOUNT_PROJECTS, MEDIA_FILE_BYTES, PROJECT_COUNT_ERROR, PROJECT_MEDIA_BYTES, PROJECT_STORAGE_ERROR, projectMediaBytes,
+} from "./storage-limits.mjs";
 import { trackSave } from "./save-activity";
 import { openDB } from "idb";
 import type { Project } from "./model";
@@ -14,6 +17,63 @@ const db = () =>
       d.createObjectStore("preferences");
     },
   });
+const diskThreshold = 128 * 1024 ** 2;
+const chunkBytes = 4 * 1024 ** 2;
+type DiskMedia = { format: "editai-media-file-v1"; name: string; type: string; size: number };
+async function mediaDirectory() {
+  if (!navigator.storage?.getDirectory) return null;
+  try {
+    return await (await navigator.storage.getDirectory()).getDirectoryHandle("editai-media", { create: true });
+  } catch {
+    return null;
+  }
+}
+async function removeDiskMedia(value: DiskMedia | undefined) {
+  if (value?.format !== "editai-media-file-v1") return;
+  const directory = await mediaDirectory();
+  await directory?.removeEntry(value.name).catch(() => {});
+}
+async function storeDiskMedia(root: string, stream: ReadableStream<Uint8Array>, size: number, type: string) {
+  const directory = await mediaDirectory();
+  if (!directory) return null;
+  const name = crypto.randomUUID();
+  try {
+    const handle = await directory.getFileHandle(name, { create: true });
+    if (!handle.createWritable) {
+      await directory.removeEntry(name).catch(() => {});
+      return null;
+    }
+    await stream.pipeTo(await handle.createWritable());
+    const file = await handle.getFile();
+    if (file.size !== size) throw Error("The original media transfer was interrupted.");
+    const d = await db();
+    const previous = await d.get("media", root);
+    await d.put("media", { format: "editai-media-file-v1", name, type, size } satisfies DiskMedia, root);
+    await removeDiskMedia(previous);
+    if (previous?.format === "editai-media-chunks-v1")
+      for (const key of previous.keys)
+        if (typeof key === "string" && key.startsWith(root + ":chunk:"))
+          await d.delete("media", key);
+    return file.slice(0, size, type);
+  } catch (error) {
+    await directory.removeEntry(name).catch(() => {});
+    throw error;
+  }
+}
+export async function saveDownloadedMedia(id: string, response: Response) {
+  const owner = scope;
+  const size = Number(response.headers.get("content-length"));
+  if (!desktop() && response.body && size >= diskThreshold && size <= MEDIA_FILE_BYTES) {
+    const disk = await trackSave(() =>
+      storeDiskMedia(owner + ":" + id, response.body!, size, response.headers.get("content-type") || ""));
+    if (disk) return disk;
+  }
+  const file = await response.blob();
+  if (owner !== scope) throw new DOMException("The active account changed.", "AbortError");
+  await saveMedia(id, file);
+  return file;
+}
+
 const storeMedia = async (id: string, file: Blob, mime = file.type) => {
   const native = desktop();
   if (native) {
@@ -22,8 +82,9 @@ const storeMedia = async (id: string, file: Blob, mime = file.type) => {
     if (!retained) await native.writeMedia(id, await file.arrayBuffer(), mime);
     return;
   }
-  const root = scope + ":" + id,
-    d = await db();
+  const root = scope + ":" + id;
+  if (file.size >= diskThreshold && await storeDiskMedia(root, file.stream(), file.size, mime)) return;
+  const d = await db();
   const previous = await d.get("media", root);
   try {
     await d.put("media", file, root);
@@ -42,12 +103,12 @@ const storeMedia = async (id: string, file: Blob, mime = file.type) => {
     const keys: string[] = [],
       prefix = root + ":chunk:" + crypto.randomUUID() + ":";
     try {
-      for (let offset = 0; offset < file.size; offset += 4 * 1024 * 1024) {
+      for (let offset = 0; offset < file.size; offset += chunkBytes) {
         const key = prefix + keys.length;
         keys.push(key);
         await d.put(
           "media",
-          await file.slice(offset, offset + 4 * 1024 * 1024).arrayBuffer(),
+          await file.slice(offset, offset + chunkBytes).arrayBuffer(),
           key,
         );
       }
@@ -66,6 +127,7 @@ const storeMedia = async (id: string, file: Blob, mime = file.type) => {
       throw error;
     }
   }
+  await removeDiskMedia(previous);
   if (previous?.format === "editai-media-chunks-v1")
     for (const key of previous.keys)
       if (typeof key === "string" && key.startsWith(root + ":chunk:"))
@@ -81,10 +143,16 @@ export const loadMedia = async (
     d = await db(),
     value = await d.get("media", root);
   if (value == null || value instanceof Blob) return value;
+  if (value.format === "editai-media-file-v1") {
+    const directory = await mediaDirectory();
+    const handle = await directory?.getFileHandle(value.name).catch(() => null);
+    const file = await handle?.getFile().catch(() => null);
+    return file?.size === value.size ? file?.slice(0, file.size, value.type) : undefined;
+  }
   if (
     value.format !== "editai-media-chunks-v1" ||
     !Array.isArray(value.keys) ||
-    value.keys.length > 256
+    value.keys.length > Math.ceil(MEDIA_FILE_BYTES / chunkBytes)
   )
     throw Error(
       "Saved media could not be read. Restore its original file or cloud backup.",
@@ -112,8 +180,23 @@ export const saveProjects = async (projects: Project[], owner = scope) => {
     const tx = (await db()).transaction("projects", "readwrite");
     // An unsuccessful request and its transaction can both reject.
     void tx.done.catch(() => {});
+    let projectCount: number | undefined;
     for (const p of projects) {
       const saved = await tx.store.get(p.id);
+      if (saved?._owner !== owner) {
+        projectCount ??= (await tx.store.getAll()).filter((project) => project._owner === owner).length;
+        if (projectCount >= ACCOUNT_PROJECTS) {
+          tx.abort();
+          throw Error(PROJECT_COUNT_ERROR);
+        }
+        projectCount++;
+      }
+      const bytes = projectMediaBytes(p.document.sources);
+      if (bytes > PROJECT_MEDIA_BYTES &&
+        (saved?._owner !== owner || bytes > projectMediaBytes(saved.document.sources))) {
+        tx.abort();
+        throw Error(PROJECT_STORAGE_ERROR);
+      }
       if (saved?._owner === owner && saved.firstCutTask?.status === "cancelled" &&
           p.firstCutTask && saved.firstCutTask.id === p.firstCutTask.id && p.firstCutTask.status !== "cancelled")
         continue;
@@ -185,6 +268,7 @@ export const deleteProject = async (id: string, owner = scope) => {
           if (typeof key === "string" && key.startsWith(root + ":chunk:"))
             await d.delete("media", key);
       await d.delete("media", root);
+      await removeDiskMedia(media);
     }
 };
 export const clearStorage = async () => {
@@ -198,8 +282,12 @@ export const clearStorage = async () => {
         ),
       ),
     ]);
-  for (const k of await d.getAllKeys("media"))
-    if (String(k).startsWith(owner + ":")) await d.delete("media", k);
+  for (const k of await d.getAllKeys("media")) {
+    if (!String(k).startsWith(owner + ":")) continue;
+    const media = await d.get("media", k);
+    await d.delete("media", k);
+    await removeDiskMedia(media);
+  }
   for (const p of await listProjects(owner)) await d.delete("projects", p.id);
 };
 
@@ -226,4 +314,5 @@ export const deleteUnusedMedia = async (id: string) => {
         await tx.store.delete(key);
   await tx.store.delete(root);
   await tx.done;
+  await removeDiskMedia(media);
 };

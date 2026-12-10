@@ -32,6 +32,18 @@ export const assets = sqliteTable("assets", {
   mime: text("mime").notNull(),
   createdAt: integer("created_at").notNull(),
 });
+export const assetUploads = sqliteTable("asset_uploads", {
+  id: text("id").primaryKey(),
+  owner: text("owner").notNull(),
+  token: text("token").notNull(),
+  uploadId: text("upload_id"),
+  bytes: integer("bytes").notNull(),
+  mime: text("mime").notNull(),
+  name: text("name").notNull(),
+  generation: integer("generation").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  ready: integer("ready").notNull().default(0),
+});
 export const usage = sqliteTable("usage", {
   id: text("id").primaryKey(),
   owner: text("owner").notNull(),

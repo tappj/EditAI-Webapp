@@ -1,3 +1,4 @@
+import { FILE_STORAGE_ERROR, MEDIA_FILE_BYTES, SINGLE_UPLOAD_BYTES } from "./storage-limits.mjs";
 import { NO_AUDIO } from "./transcript.ts";
 import { textLayout } from "./text-layout.ts";
 import { DEFAULT_WORD_HIGHLIGHT, textWordAt, textWords, textWordStarts } from "./text-motion.ts";
@@ -70,6 +71,30 @@ export function cancelFFmpeg() {
   instance = undefined;
   loading = undefined;
 }
+// WORKERFS reads large originals in slices instead of putting the entire
+// source in the WASM heap. Short sources retain the cheaper in-memory path.
+async function openEngineInput(engine: FFmpeg, blob: Blob, name: string) {
+  if (blob.size <= SINGLE_UPLOAD_BYTES) {
+    await engine.writeFile(name, new Uint8Array(await blob.arrayBuffer()));
+    return { path: name, close: () => engine.deleteFile(name).catch(() => {}) };
+  }
+  const { FFFSType } = await import("@ffmpeg/ffmpeg");
+  const directory = "/" + name;
+  await engine.createDir(directory);
+  try {
+    await engine.mount(FFFSType.WORKERFS, { blobs: [{ name: "source", data: blob }] }, directory);
+  } catch (error) {
+    await engine.deleteDir(directory).catch(() => {});
+    throw error;
+  }
+  return {
+    path: directory + "/source",
+    async close() {
+      await engine.unmount(directory).catch(() => {});
+      await engine.deleteDir(directory).catch(() => {});
+    },
+  };
+}
 export async function cleanAudio(media: MediaResource, duration: number, signal?: AbortSignal) {
   if (isNative(media)) {
     const result = await desktop()!.cleanAudio(media.id, duration);
@@ -86,12 +111,11 @@ export async function cleanAudio(media: MediaResource, duration: number, signal?
     if (/matches no streams|does not contain any stream/i.test(message))
       missingAudio = true;
   };
+  const opened = await openEngineInput(engine, media, input);
   engine.on("log", observe);
   try {
-    const bytes = new Uint8Array(await media.arrayBuffer());
     signal?.throwIfAborted();
-    await engine.writeFile(input, bytes);
-    const status = await engine.exec(["-i", input, ...args, raw]);
+    const status = await engine.exec(["-i", opened.path, ...args, raw]);
     signal?.throwIfAborted();
     if (status !== 0) {
       if (missingAudio) return null;
@@ -111,7 +135,7 @@ export async function cleanAudio(media: MediaResource, duration: number, signal?
     return new Blob([new Uint8Array(await engine.readFile(output) as Uint8Array)], { type: CLEAN_AUDIO_MIME });
   } finally {
     engine.off("log", observe);
-    await engine.deleteFile(input).catch(() => {});
+    await opened.close();
     await engine.deleteFile(raw).catch(() => {});
     await engine.deleteFile(output).catch(() => {});
   }
@@ -140,14 +164,14 @@ export async function extractAudio(
     if (/matches no streams|does not contain any stream/i.test(message))
       missingAudio = true;
   };
+  const opened = await openEngineInput(f, blob, name);
   f.on("log", observe);
   try {
-    await f.writeFile(name, new Uint8Array(await blob.arrayBuffer()));
     const status = await f.exec([
       "-ss",
       String(start),
       "-i",
-      name,
+      opened.path,
       "-t",
       String(length),
       "-map",
@@ -173,7 +197,7 @@ export async function extractAudio(
     });
   } finally {
     f.off("log", observe);
-    await f.deleteFile(name).catch(() => {});
+    await opened.close();
     await f.deleteFile(out).catch(() => {});
   }
 }
@@ -234,8 +258,7 @@ export async function toMP4(
 }
 export async function probe(file: File): Promise<Source> {
   if (!file.size) throw Error("This file is empty. Choose another file.");
-  if (file.size > 1024 * 1024 * 1024)
-    throw Error("Choose media smaller than 1 GB.");
+  if (file.size > MEDIA_FILE_BYTES) throw Error(FILE_STORAGE_ERROR);
   const mime = isGif(file.type, file.name) ? "image/gif" : file.type;
   const kind = mime.startsWith("audio/")
     ? "audio"

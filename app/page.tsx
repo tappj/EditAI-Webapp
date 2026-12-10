@@ -138,6 +138,7 @@ import {
 } from "@/lib/editor/media";
 import {
   saveMedia,
+  saveDownloadedMedia,
   loadMedia,
   saveProject,
   saveProjects,
@@ -155,7 +156,11 @@ import {
   mediaBlob,
   type MediaResource,
 } from "@/lib/editor/desktop";
-import { placeSource, type MediaDrop } from "@/lib/editor/placement";
+import { uploadPrivateMedia } from "@/lib/editor/cloud-media";
+import {
+  PROJECT_MEDIA_BYTES, PROJECT_STORAGE_ERROR, SINGLE_UPLOAD_BYTES, projectMediaBytes,
+} from "@/lib/editor/storage-limits.mjs";
+import { insertFootage, placeSource, type MediaDrop } from "@/lib/editor/placement";
 import { FontPreviewPicker } from "./components/FontPreviewPicker";
 import {
   defaultReferenceRequest,
@@ -246,6 +251,7 @@ type UploadDraft = {
   project: Project;
   media: { id: string; file: File; mime: string }[];
 };
+const timelineTracks: Track[] = ["segments", "overlays", "texts", "audio"];
 const time = (n: number) =>
   `${Math.floor(n / 60)}:${Math.floor(n % 60)
     .toString()
@@ -438,7 +444,7 @@ export default function App({
     [playhead, setPlayhead] = useState(0),
     [playing, setPlaying] = useState(false),
     [selected, setSelected] = useState(""),
-    [highlightedClips, setHighlightedClips] = useState<Set<string>>(new Set()),
+    [highlightedItems, setHighlightedItems] = useState<Set<string>>(new Set()),
     [tool, setTool] = useState("clip"),
     [editorPanel, setEditorPanel] = useState("media"),
     [removingMedia, setRemovingMedia] = useState(false),
@@ -881,6 +887,8 @@ export default function App({
     urlsRef = useRef(urls),
     mediaKind = useRef("overlay");
   const replacingAudio = useRef<string | null>(null);
+  const hasPositionedPlayhead = useRef(false);
+  const footageInsertionTime = useRef<number | undefined>(undefined);
   const historyRef = useRef(history);
   const futureRef = useRef(future);
   const sliderGesture = useRef<{ changed: boolean } | null>(null);
@@ -915,13 +923,18 @@ export default function App({
     segment = doc?.segments.find((s) => s.id === selected),
     textLayer = doc?.texts.find((t) => t.id === selectedText);
   const manualTextSelected = !!textLayer && !isCaptionLayer(textLayer);
-  const primaryClip = selectedLayer ? (selectedLayer.track !== "texts" ? selectedLayer.id : "") : selectedText ? "" : selected;
+  const primaryItem = selectedLayer?.id || selectedText || selected;
+  const multipleItems = highlightedItems.size > 1;
   const cleanupClips = doc ? [...doc.segments, ...doc.overlays, ...doc.audio]
-    .filter((clip) => (clip.id === primaryClip || highlightedClips.has(clip.id)) &&
+    .filter((clip) => (multipleItems ? highlightedItems.has(clip.id) : clip.id === primaryItem) &&
       doc.sources[clip.sourceIndex]?.kind !== "image" &&
       doc.sources[clip.sourceIndex]?.hasAudio !== false) : [];
-  const cleanupApplied = cleanupClips.length > 0 && cleanupClips.every((clip) => clip.audioCleanup && clip.audioCleanupVersion === CLEAN_AUDIO_VERSION);
-  useEffect(() => setHighlightedClips(new Set()), [project?.id, screen]);
+  const canCleanup = cleanupClips.length > 0 && (!multipleItems || cleanupClips.length === highlightedItems.size);
+  const cleanupApplied = canCleanup && cleanupClips.every((clip) => clip.audioCleanup && clip.audioCleanupVersion === CLEAN_AUDIO_VERSION);
+  useEffect(() => {
+    setHighlightedItems(new Set());
+    hasPositionedPlayhead.current = false;
+  }, [project?.id, screen]);
   const individualTextStyle = textLayer && (manualTextSelected || onlySelectedText);
   const mediaSelection: {
     track: "segments" | "audio" | "overlays";
@@ -1415,6 +1428,15 @@ export default function App({
         privacy
       )
         return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "a" && doc) {
+        e.preventDefault();
+        selectTimelineItems(timelineTracks.flatMap((track) => doc[track].map((item) => item.id)));
+        return;
+      }
+      if (e.key === "Escape" && multipleItems) {
+        clearTimelineSelection();
+        return;
+      }
       if (
         (e.key === "Delete" || e.key === "Backspace") &&
         !e.metaKey &&
@@ -1446,7 +1468,7 @@ export default function App({
             (selectedText
               ? { track: "texts" as const, id: selectedText }
               : { track: "segments" as const, id: selected });
-          if (!selection.id || !project) return;
+          if (multipleItems || !selection.id || !project) return;
           e.preventDefault();
           editorCopy.current = {
             projectId: project.id,
@@ -1463,6 +1485,7 @@ export default function App({
               player.current?.time ?? playhead,
             );
             change(result.doc);
+            setHighlightedItems(new Set());
             setSelectedLayer({ track: result.track, id: result.id });
             if (result.track === "texts") {
               setSelectedText(result.id);
@@ -1486,7 +1509,7 @@ export default function App({
         e.preventDefault();
         e.shiftKey ? redo() : undo();
       }
-      if (e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey) {
+      if (e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey && !multipleItems) {
         try {
           if (selectedLayer && selectedLayer.track !== "segments") {
             change(
@@ -1603,6 +1626,7 @@ export default function App({
       animation: "none",
     };
     patch((d) => d.texts.push(t));
+    setHighlightedItems(new Set());
     setSelectedText(t.id);
     setSelectedLayer({ track: "texts", id: t.id });
     setTool("captions");
@@ -1647,7 +1671,9 @@ export default function App({
     const cache = reuseFingerprints.current;
     if (cache.has(key)) return cache.get(key)!;
     try {
+      if ((source.bytes ?? 0) > SINGLE_UPLOAD_BYTES) return null;
       const media = await readReusableMedia(source, signal);
+      if (media.size > SINGLE_UPLOAD_BYTES) return null;
       const bytes = await (await mediaBlob(media)).arrayBuffer();
       signal.throwIfAborted();
       const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -1734,8 +1760,8 @@ export default function App({
     }
   }
   function deleteSelection() {
-    if (!doc) return;
-    setHighlightedClips(new Set());
+    if (!doc || multipleItems) return;
+    setHighlightedItems(new Set());
     try {
       if (selectedLayer && selectedLayer.track !== "segments") {
         change(
@@ -1769,35 +1795,50 @@ export default function App({
       fail(e);
     }
   }
-  function selectTimeline(track: Track, id: string, selection?: "toggle" | "range") {
+  function clearTimelineSelection() {
+    closeCrop();
+    setSelected("");
+    setSelectedLayer(null);
+    setSelectedText("");
+    setHighlightedItems(new Set());
+  }
+  function selectTimelineItems(ids: Iterable<string>, primary?: string) {
     if (!doc) return;
-    const group = new Set<string>();
-    if (selection && track !== "texts") {
-      for (const clip of [...doc.segments, ...doc.audio, ...doc.overlays])
-        if (highlightedClips.has(clip.id) || clip.id === primaryClip) group.add(clip.id);
-      const clips = doc[track].map((clip) => clip.id);
-      const anchor = clips.indexOf(primaryClip);
-      if (selection === "range" && anchor >= 0) {
-        const target = clips.indexOf(id);
-        for (const clip of clips.slice(Math.min(anchor, target), Math.max(anchor, target) + 1))
-          group.add(clip);
-      } else if (selection === "toggle" && group.has(id)) {
-        group.delete(id);
-        id = [...group].at(-1) || "";
-        if (id)
-          track = doc.segments.some((clip) => clip.id === id) ? "segments"
-            : doc.overlays.some((clip) => clip.id === id) ? "overlays" : "audio";
-      } else group.add(id);
+    const group = new Set(ids);
+    const id = primary || [...group].at(-1);
+    const track = timelineTracks.find((track) => doc[track].some((item) => item.id === id));
+    if (!id || !track) {
+      clearTimelineSelection();
+      return;
     }
-    setHighlightedClips(group);
+    setHighlightedItems(group.size > 1 ? group : new Set());
     closeCrop();
     scrollInspector();
     player.current?.pause();
     setPlaying(false);
-    setSelectedLayer(id ? { track, id } : null);
-    if (track === "segments" || !id) setSelected(id);
+    setSelectedLayer({ track, id });
+    if (track === "segments") setSelected(id);
     setSelectedText(track === "texts" ? id : "");
     setTool(track === "texts" ? "captions" : "clip");
+  }
+  function selectTimeline(track: Track, id: string, selection?: "toggle" | "range") {
+    if (!doc) return;
+    if (!selection) {
+      selectTimelineItems([id]);
+      return;
+    }
+    const group = new Set(highlightedItems.size ? highlightedItems : primaryItem ? [primaryItem] : []);
+    const items = doc[track].map((item) => item.id);
+    const anchor = items.indexOf(primaryItem);
+    if (selection === "range" && anchor >= 0) {
+      const target = items.indexOf(id);
+      for (const item of items.slice(Math.min(anchor, target), Math.max(anchor, target) + 1))
+        group.add(item);
+    } else if (selection === "toggle" && group.delete(id)) {
+      selectTimelineItems(group);
+      return;
+    } else group.add(id);
+    selectTimelineItems(group, id);
   }
   function updateClip(fn: (s: Segment) => void) {
     if (!segment) return;
@@ -1830,6 +1871,12 @@ export default function App({
     restoreHistory(next);
   }
   function restoreHistory(document: Document) {
+    setHighlightedItems((group) => {
+      if (!group.size) return group;
+      const retained = new Set(timelineTracks.flatMap((track) =>
+        document[track].filter(({ id }) => group.has(id)).map(({ id }) => id)));
+      return retained.size === group.size ? group : retained.size > 1 ? retained : new Set();
+    });
     sliderGesture.current = null;
     player.current?.pause();
     setPlaying(false);
@@ -1994,10 +2041,12 @@ export default function App({
     const response = await fetch("/api/assets/" + source.id, { signal: activeSignal });
     if (!response.ok)
       throw Error(`The source “${source.name}” is missing. Restore its original file on this device.`);
-    const media = await response.blob();
-    activeSignal?.throwIfAborted();
+    const signal = activeSignal;
+    signal?.throwIfAborted();
     if (owner !== remoteOwner.current) throw Error("Open the edit from the account that owns it.");
-    await saveMedia(source.id, media);
+    const media = await saveDownloadedMedia(source.id, response);
+    signal?.throwIfAborted();
+    if (owner !== remoteOwner.current) throw Error("Open the edit from the account that owns it.");
     return media;
   }
   async function retryPreview() {
@@ -2093,6 +2142,8 @@ export default function App({
           d.sources.push(s);
           d.segments.push(newSegment(i, s.duration));
         }
+        if (projectMediaBytes(d.sources) > PROJECT_MEDIA_BYTES)
+          throw Error(PROJECT_STORAGE_ERROR);
         for (const { id, file, mime } of media) {
           activeSignal?.throwIfAborted();
           await saveMedia(id, file, mime);
@@ -2450,7 +2501,10 @@ export default function App({
         if (stayedOnUpload.current) setScreen("editor");
         try {
           const saved = (await listProjects()).find((item) => item.id === p.id);
-          await syncProject(saved || p, media, p.firstCutTask?.batchGrant);
+          const backup = syncProject(saved || p, media, p.firstCutTask?.batchGrant);
+          if (media.some(({ file }) => file.size > SINGLE_UPLOAD_BYTES))
+            void backup.catch((error) => fail(error));
+          else await backup;
         } catch (e: any) {
           if (e.name !== "AbortError")
             setError(uiText("Saved") + ". " + e.message);
@@ -2495,13 +2549,22 @@ export default function App({
     media: { id: string; file: File; mime: string }[],
     grant?: string,
   ) {
+    const signal = activeSignal;
+    const owner = remoteOwner.current;
+    const checkActive = () => {
+      signal?.throwIfAborted();
+      if (owner !== remoteOwner.current) throw new DOMException("The active account changed.", "AbortError");
+    };
     await persistRemoteProject(p, grant);
     if (desktop()) return;
     const failures: string[] = [];
     for (const { id, file, mime } of media) {
-      activeSignal?.throwIfAborted();
+      checkActive();
       try {
-        await backup(id, file, mime, grant);
+        await uploadPrivateMedia(id, file, mime, {
+          ...batchHeaders(grant),
+          "x-editai-project": p.id,
+        }, checkActive, signal);
       } catch (e: any) {
         if (e.name === "AbortError") throw e;
         failures.push(`${file.name} · ${e.message}`);
@@ -2515,30 +2578,9 @@ export default function App({
   function syncProject(...args: Parameters<typeof writeProjectSources>) {
     return trackSave(() => writeProjectSources(...args));
   }
-  async function backup(id: string, media: MediaResource, mime = media.type, grant?: string) {
-    if (media.size > 100 * 1024 * 1024)
-      throw Error("The per-file cloud limit is 100 MB.");
-    const f = await mediaBlob(media);
-    const r = await fetch("/api/assets/" + id, {
-      method: "PUT",
-      headers: {
-        "content-type": mime || "video/mp4",
-        "x-file-name": encodeURIComponent(f instanceof File ? f.name : "Media"),
-        ...batchHeaders(grant),
-      },
-      body: f,
-      signal: activeSignal,
-    });
-    if (!r.ok) {
-      const body = await r.json().catch(() => null) as { error?: unknown } | null;
-      throw Error(
-        typeof body?.error === "string" ? body.error :
-          "The private cloud could not save this source. The original is still on this device.",
-      );
-    }
-  }
-  function pickAdditionalMedia(kind: "clip" | "overlay" | "audio", replacement: string | null = null) {
+  function pickAdditionalMedia(kind: "clip" | "overlay" | "audio", replacement: string | null = null, at?: number) {
     mediaKind.current = kind;
+    footageInsertionTime.current = at;
     replacingAudio.current = replacement;
     const picker = extraInput.current;
     if (!picker) return;
@@ -2550,6 +2592,8 @@ export default function App({
     const projectId = project!.id;
     const kind = mediaKind.current;
     const replacement = drop ? null : replacingAudio.current;
+    const insertAt = drop ? undefined : footageInsertionTime.current;
+    if (!drop) footageInsertionTime.current = undefined;
     if (replacement && files.length !== 1) {
       replacingAudio.current = null;
       fail(Error("Choose one file to replace this sound."));
@@ -2557,9 +2601,13 @@ export default function App({
     }
     await run("Adding media", async () => {
       const imported: { source: Source; file: File; url: string }[] = [];
+      const startBytes = projectMediaBytes(doc.sources);
+      let addedBytes = 0;
       for (const f of files) {
         activeSignal?.throwIfAborted();
         const source = await probe(f);
+        addedBytes += source.bytes ?? 0;
+        if (startBytes + addedBytes > PROJECT_MEDIA_BYTES) throw Error(PROJECT_STORAGE_ERROR);
         const track = drop?.track ?? (kind === "audio" ? "audio" : kind === "overlay" ? "overlays" : "segments");
         if (track === "overlays") {
           if (source.kind === "audio") throw Error("Choose a video or image for an overlay.");
@@ -2587,7 +2635,8 @@ export default function App({
         });
         return;
       }
-      const d = structuredClone(latest.document);
+      let d = structuredClone(latest.document);
+      const footage: Segment[] = [];
       const total = duration(d);
       const placement = Math.min(playhead, total - 0.1);
       let dropTime = drop?.time || 0;
@@ -2615,7 +2664,7 @@ export default function App({
             throw Error(
               "Choose a video or image for the main track. Use Audio to add sound.",
             );
-          d.segments.push(newSegment(i, s.kind === "image" ? 3 : s.duration));
+          footage.push(newSegment(i, s.kind === "image" ? 3 : s.duration));
         } else if (kind === "audio") {
           if (replacement) {
             const clip = d.audio.find((a) => a.id === replacement);
@@ -2672,6 +2721,7 @@ export default function App({
             opacity: 1,
           });
       }
+      if (footage.length) d = insertFootage(d, footage, insertAt);
       validate(d);
       const current = {
         ...projectRef.current!,
@@ -2693,12 +2743,16 @@ export default function App({
         setSelectedLayer({ track: "segments", id: addedClip.id });
         setSelected(addedClip.id);
       }
+      setHighlightedItems(new Set());
       setSelectedText("");
       setTool("clip");
       scrollInspector();
 
       setProjects(await listProjects());
-      await syncProject(current, media);
+      const backup = syncProject(current, media);
+      if (media.some(({ file }) => file.size > SINGLE_UPLOAD_BYTES))
+        void backup.catch(fail);
+      else await backup;
     });
     replacingAudio.current = null;
   }
@@ -2760,7 +2814,7 @@ export default function App({
   }
   async function toggleAudioCleanup() {
     const current = projectRef.current;
-    if (!current || !cleanupClips.length || operationActive.current) return;
+    if (!current || !canCleanup || operationActive.current) return;
     const selectedIds = new Set(cleanupClips.map((clip) => clip.id));
     if (cleanupApplied) {
       patch((draft) => {
@@ -5072,7 +5126,7 @@ export default function App({
                         ) {
                           setSelected("");
                           setSelectedLayer(null);
-                          setHighlightedClips(new Set());
+                          setHighlightedItems(new Set());
                         }
                       }}
                     >
@@ -5080,7 +5134,7 @@ export default function App({
                         ref={canvas}
                         aria-label={uiText("Video preview")}
                       />
-                      {!cropping && !chatWorking && (
+                      {!cropping && !chatWorking && !multipleItems && (
                         <PreviewHandles
                           canvas={canvas}
                           doc={doc}
@@ -5095,7 +5149,7 @@ export default function App({
                           onlySelectedText={onlySelectedText}
                           onChange={change}
                           onSelect={(id, track) => {
-                            setHighlightedClips(new Set());
+                            setHighlightedItems(new Set());
                             setSelectedText(track === "texts" ? id : "");
                             setSelectedLayer({ track, id });
                             setTool(track === "texts" ? "captions" : "clip");
@@ -5226,7 +5280,9 @@ export default function App({
                         </button>
                       ))}
                     </div>
-                    {tool === "captions" ? (
+                    {multipleItems ? (
+                      <p className="inspector-selection-status" role="status">{uiText("{0} timeline items selected", { 0: highlightedItems.size })}</p>
+                    ) : tool === "captions" ? (
                       <>
                         <div className="section-heading">
                           <h3>{uiText("Text")}</h3>
@@ -5418,6 +5474,7 @@ export default function App({
                     <div className="timeline-edit-actions">
                       <IconButton
                         label={uiText("Split")}
+                        disabled={multipleItems}
                         onClick={() => {
                           try {
                             if (
@@ -5448,6 +5505,7 @@ export default function App({
                       <IconButton
                         label={uiText("Overlay")}
                         disabled={
+                          multipleItems ||
                           !segment ||
                           mediaSelection.track !== "segments" ||
                           tool === "captions" ||
@@ -5460,7 +5518,7 @@ export default function App({
                       <IconButton
                         label={uiText("Crop")}
                         disabled={
-                          !mediaSelection.id || mediaSelection.track === "audio"
+                          multipleItems || selectedLayer?.track === "texts" || !mediaSelection.id || mediaSelection.track === "audio"
                         }
                         onClick={() => {
                           setTool("clip");
@@ -5474,7 +5532,7 @@ export default function App({
                       </IconButton>
                       <IconButton
                         label={uiText("Duplicate")}
-                        disabled={!selectedLayer && !segment}
+                        disabled={multipleItems || (!selectedLayer && !segment)}
                         onClick={() => {
                           try {
                             if (
@@ -5502,7 +5560,7 @@ export default function App({
                       <IconButton
                         label={uiText("Cleanup audio")}
                         pressed={cleanupApplied}
-                        disabled={!cleanupClips.length || !!busy}
+                        disabled={!canCleanup || !!busy}
                         onClick={() => void toggleAudioCleanup()}
                       >
                         <AudioWaveform size={17} />
@@ -5510,6 +5568,7 @@ export default function App({
                       <IconButton
                         label={uiText("Delete")}
                         disabled={
+                          multipleItems ||
                           (!selectedLayer && !segment) ||
                           ((!selectedLayer ||
                             selectedLayer.track === "segments") &&
@@ -5525,21 +5584,17 @@ export default function App({
                     urls={urls}
                     doc={doc}
                     playhead={playhead}
-                    selected={selectedLayer?.id || selectedText || selected}
-                    highlighted={highlightedClips}
+                    selected={multipleItems ? "" : primaryItem}
+                    highlighted={highlightedItems}
                     onSeek={(t) => {
+                      hasPositionedPlayhead.current = true;
                       player.current?.pause();
                       setPlaying(false);
                       player.current?.seek(t);
                       setPlayhead(t);
                     }}
-                    onDeselect={() => {
-                      closeCrop();
-                      setSelected("");
-                      setSelectedLayer(null);
-                      setSelectedText("");
-                      setHighlightedClips(new Set());
-                    }}
+                    onDeselect={clearTimelineSelection}
+                    onSelectItems={selectTimelineItems}
                     onSelect={selectTimeline}
                     onAddAudio={() => pickAdditionalMedia("audio")}
                     onAddText={addTextLayer}
@@ -5552,7 +5607,10 @@ export default function App({
                     onFilesDrop={(files, drop) => void addMedia(files, drop)}
                     onChange={change}
                     onError={fail}
-                    onAdd={() => pickAdditionalMedia("clip")}
+                    onAdd={() => {
+                      const time = hasPositionedPlayhead.current ? player.current?.time ?? playhead : undefined;
+                      pickAdditionalMedia("clip", null, time);
+                    }}
                   />
                 </div>
               </div>
@@ -6535,7 +6593,7 @@ export default function App({
                     "Desktop projects and source files are stored on this computer.",
                   )
                 : uiText(
-                    "Web automatically backs up new sources to private cloud storage within 100 MB per file and 500 MB per account.",
+                    "Web automatically backs up new sources to your private cloud. Limits are 3 GB per file, 25 GB per edit, and 500 GB across 150 saved edits.",
                   )}{" "}
               {uiText(
                 "Delete EditAI data in Settings to remove your projects, stored sources and encrypted credentials. Manage your Publik account and plan on publikhq.com.",

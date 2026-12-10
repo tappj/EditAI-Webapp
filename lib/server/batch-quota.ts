@@ -58,10 +58,12 @@ type BatchGrant = BatchItem & {
 };
 
 export function isBatchRoute(path: string, method: string) {
+  if (/^assets\/[^/]+$/.test(path))
+    return ["PUT", "POST", "DELETE"].includes(method);
   if (method === "POST")
     return /^(projects|ai\/(audio-upload|transcription-job|speech-reset|transcribe|edit))$/.test(path);
   if (method === "PUT")
-    return path === "ai/audio-put" || /^assets\/[^/]+$/.test(path);
+    return path === "ai/audio-put";
   return method === "GET" && /^ai\/(speech-source|transcription-job|edit-job)\/[^/]+$/.test(path);
 }
 

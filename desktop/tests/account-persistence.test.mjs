@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { LocalStore, LocalBucket } from "../local-store.mjs";
+import { loadMigrations } from "../migrations.mjs";
 import * as publik from "../../lib/server/publik.ts";
 import { hash, encrypt } from "../../lib/server/security.ts";
 import { newDocument, newSegment } from "../../lib/editor/model.ts";
@@ -23,15 +24,7 @@ test("sign-out revokes active sessions; explicit verified resume retains consent
     outfile: join(dir, "api.mjs"),
   });
   const { createApi } = await import(pathToFileURL(join(dir, "api.mjs")).href);
-  const migrations = await Promise.all(
-    [
-      "0000_furry_phil_sheldon.sql",
-      "0001_massive_expediter.sql",
-      "0002_optimal_the_anarchist.sql",
-      "0003_account_preferences.sql",
-      "0004_ai_execution.sql",
-    ].map((f) => readFile("drizzle/" + f, "utf8")),
-  );
+  const migrations = await loadMigrations("drizzle");
   const store = new LocalStore(join(dir, "data"), migrations);
   const secret = Buffer.alloc(32, 19).toString("base64");
   const active = crypto.randomUUID();

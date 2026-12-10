@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 import { GifWriter } from "omggif";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { readFile } from "node:fs/promises";
+import { appendFile, readFile, stat, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { newDocument, newSegment } from "../../lib/editor/model";
 const session = {
@@ -3232,18 +3232,12 @@ test("visible playhead, grouped edge trim, selection without seeking, layer drag
   page,
 }) => {
   await authenticated(page);
-  await page.route("**/api/ai/**", (r) =>
-    r.fulfill({
-      status: 503,
-      json: { error: "Fixture: automatic AI unavailable." },
-    }),
-  );
   await openStudio(page);
   await page
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
-  await sendUpload(page);
+  await sendUploadWithoutAutomaticEdits(page);
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
   await page.getByLabel("Timeline playhead").fill("1.5");
   const cursor = await page.locator(".sequence-playhead").boundingBox();
@@ -3297,8 +3291,10 @@ test("visible playhead, grouped edge trim, selection without seeking, layer drag
     steps: 5,
   });
   await page.mouse.up();
+  const playhead = page.getByLabel("Timeline playhead");
+  await playhead.fill((await playhead.getAttribute("max"))!);
   await page
-    .getByRole("button", { name: "Append media" })
+    .getByRole("button", { name: "Add footage", exact: true })
     .click({ noWaitAfter: true });
   await page
     .locator("input[type=file]")
@@ -3318,7 +3314,7 @@ test("visible playhead, grouped edge trim, selection without seeking, layer drag
   await page.getByRole("button", { name: "Add text", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Use Montserrat font", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  ).toHaveAttribute("aria-pressed", "false");
   await page.screenshot({
     path: "outputs/editor-drag-layers.png",
     fullPage: true,
@@ -3661,7 +3657,7 @@ test("portrait thumbnails retain their aspect ratio and fill video clips; playba
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/portrait-fixture.mp4"));
-  await sendUpload(page);
+  await sendUploadWithoutAutomaticEdits(page);
   for (const selector of [
     ".source-card .clip-frames span",
     ".timeline-clip .clip-frames span",
@@ -3788,9 +3784,10 @@ test("timeline drops import actual files and library sources; lifted reorder com
       { name: "first.mp4", mimeType: "video/mp4", buffer },
       { name: "second.mp4", mimeType: "video/mp4", buffer },
     ]);
-  await sendUpload(page);
+  await sendUploadWithoutAutomaticEdits(page);
   await expect(page.locator(".timeline-clip")).toHaveCount(2);
-  const names = () => page.locator(".timeline-clip > strong").allTextContents();
+  const names = () => page.locator(".timeline-clip").evaluateAll((clips) =>
+    clips.map((clip) => clip.getAttribute("aria-label")?.replace(/^Clip /, "")));
   const first = (await page.locator(".timeline-clip").first().boundingBox())!;
   const second = (await page.locator(".timeline-clip").last().boundingBox())!;
   const beginDrag = async () => {
@@ -3799,7 +3796,7 @@ test("timeline drops import actual files and library sources; lifted reorder com
     await page.mouse.move(second.x + second.width - 30, second.y + 35, {
       steps: 8,
     });
-    await expect(page.locator(".clip-drag-ghost")).toContainText("first.mp4");
+    await expect(page.locator(".clip-drag-ghost .clip-frames")).toBeVisible();
     await expect(page.locator(".timeline-drop-marker")).toBeVisible();
     expect(await names()).toEqual(["first.mp4", "second.mp4"]);
     await page.screenshot({
@@ -3891,9 +3888,7 @@ test("timeline drops import actual files and library sources; lifted reorder com
     clientY: audioBounds.y + 20,
   });
   await expect(page.locator(".audio-row .sequence-item")).toHaveCount(1);
-  await expect(page.locator(".audio-row .sequence-item")).toContainText(
-    "desktop-sound.wav",
-  );
+  await expect(page.locator(".audio-row .sequence-item")).toHaveAccessibleName("audio desktop-sound.wav");
   await expect(page.locator(".sequence-options")).toHaveCount(0);
   await expect(page.locator(".library-note")).toHaveCount(0);
   await page.screenshot({
@@ -4471,6 +4466,144 @@ test("GIFs animate after a library drop and media overlays snap to the canvas ce
   await playhead.fill("0.25");
   await page.getByRole("button", { name: "Select overlay on video: fixture.mp4", exact: true }).click();
   await snapOverlay();
+});
+
+test("large five minute originals open while the private backup uploads in parts", async ({ page }, testInfo) => {
+  const path = testInfo.outputPath("five-minute-backup.mp4");
+  execFileSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "color=size=96x54:rate=2:color=navy",
+    "-t", "300", "-c:v", "libx264", "-pix_fmt", "yuv420p", path,
+  ]);
+  const bytes = 130 * 1024 ** 2;
+  const padding = Buffer.alloc(8);
+  padding.writeUInt32BE(bytes - (await stat(path)).size);
+  padding.write("free", 4);
+  await appendFile(path, padding);
+  await truncate(path, bytes);
+  await authenticated(page);
+  let finishBackup!: () => void;
+  const served = new Promise<void>((resolve) => { finishBackup = resolve; });
+  const parts: number[] = [];
+  let completed = false;
+  await page.route("**/api/assets/*", async (route) => {
+    const url = new URL(route.request().url());
+    const upload = url.searchParams.get("upload");
+    if (upload === "start") {
+      expect(route.request().headers()["x-upload-size"]).toBe(String(bytes));
+      return route.fulfill({ json: { token: url.searchParams.get("token") } });
+    }
+    if (upload === "part") {
+      const partNumber = Number(url.searchParams.get("part"));
+      parts.push(partNumber);
+      return route.fulfill({ json: { partNumber, etag: "fixture-part-" + partNumber } });
+    }
+    if (upload === "complete") {
+      await served;
+      completed = true;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles(path);
+  await sendUploadWithoutAutomaticEdits(page);
+  try {
+    await expect(page.locator(".timeline-clip")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Split", exact: true })).toBeEnabled();
+    await expect.poll(() => parts).toEqual([1, 2, 3, 4, 5]);
+    expect(completed).toBe(false);
+  } finally {
+    finishBackup();
+  }
+  await expect.poll(() => completed).toBe(true);
+});
+
+test("five minute timelines fit and Add footage inserts at the marked playhead", async ({ page }, testInfo) => {
+  const longFile = testInfo.outputPath("five-minutes.mp4");
+  execFileSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "color=size=96x54:rate=2:color=blue",
+    "-t", "300", "-c:v", "libx264", "-pix_fmt", "yuv420p", longFile,
+  ]);
+  await authenticated(page);
+  let saved: any;
+  await page.route("**/api/projects", async (route) => {
+    if (route.request().method() === "POST") saved = route.request().postDataJSON().document;
+    await route.fulfill({ json: route.request().method() === "GET" ? { projects: [] } : { ok: true } });
+  });
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles(longFile);
+  await sendUploadWithoutAutomaticEdits(page);
+
+  const viewport = page.locator(".sequence-viewport");
+  const overflow = () => viewport.evaluate((el) => el.scrollWidth - el.clientWidth);
+  await expect.poll(overflow).toBeGreaterThan(1000);
+  await page.getByRole("button", { name: "Zoom out timeline" }).click();
+  await expect.poll(overflow).toBeLessThan(1000);
+  await page.getByRole("button", { name: "Fit timeline to view" }).click();
+  await expect.poll(overflow).toBeLessThanOrEqual(2);
+
+  const add = page.getByRole("button", { name: "Add footage", exact: true });
+  const addFiles = async (names: string[]) => {
+    const buffer = await readFile("outputs/fixture.mp4");
+    const picker = page.waitForEvent("filechooser");
+    await add.click();
+    await (await picker).setFiles(names.map((name) => ({ name, mimeType: "video/mp4", buffer })));
+  };
+  const names = () => saved?.segments.map((segment: { sourceIndex: number }) => saved.sources[segment.sourceIndex].name);
+  await addFiles(["end.mp4"]);
+  await expect.poll(names).toEqual(["five-minutes.mp4", "end.mp4"]);
+
+  await page.getByLabel("Timeline playhead").fill("90");
+  await addFiles(["first-insert.mp4", "second-insert.mp4"]);
+  await expect.poll(names).toEqual([
+    "five-minutes.mp4", "first-insert.mp4", "second-insert.mp4", "five-minutes.mp4", "end.mp4",
+  ]);
+  expect(saved.segments[0].end).toBeCloseTo(90);
+  expect(saved.segments[3].start).toBeCloseTo(90);
+  await expect(page.locator(".timeline-clip strong")).toHaveCount(0);
+});
+
+test("timeline box selection and Select All highlight mixed tracks safely", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await authenticated(page);
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await sendUploadWithoutAutomaticEdits(page);
+  await page.getByLabel("Timeline playhead").fill("2");
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.getByRole("button", { name: "Add text or captions" }).click();
+  await page.getByRole("button", { name: "Overlays workspace", exact: true }).click();
+  await page.getByRole("button", { name: "Import overlay", exact: true }).click({ noWaitAfter: true });
+  await page.locator("input[type=file]").nth(1).setInputFiles("outputs/overlay.png");
+  await expect(page.locator(".overlay-row .sequence-item")).toHaveCount(1);
+  await page.getByRole("button", { name: "Add audio to timeline" }).click({ noWaitAfter: true });
+  await page.locator("input[type=file]").nth(1).setInputFiles("outputs/music.wav");
+  await expect(page.locator(".audio-row .sequence-item")).toHaveCount(1);
+
+  await page.getByRole("separator", { name: "Resize timeline" }).press("End");
+  await page.getByRole("button", { name: "Fit timeline to view" }).click();
+  const viewport = (await page.locator(".sequence-viewport").boundingBox())!;
+  const top = (await page.locator(".overlay-row").first().boundingBox())!;
+  const bottom = (await page.locator(".audio-row").first().boundingBox())!;
+  await page.mouse.move(viewport.x + viewport.width - 12, top.y + top.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(viewport.x + 115, bottom.y + bottom.height / 2, { steps: 10 });
+  await expect(page.locator(".timeline-marquee")).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator(".sequence-item.selected")).toHaveCount(5);
+  await expect(page.getByRole("button", { name: "Cleanup audio", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Crop", exact: true })).toBeDisabled();
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".sequence-item")).toHaveCount(5);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".sequence-item.selected")).toHaveCount(0);
+
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.locator(".sequence-item.selected")).toHaveCount(5);
+  await page.locator(".timeline-clip").first().click();
+  await expect(page.locator(".sequence-item.selected")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Crop", exact: true })).toBeEnabled();
 });
 
 test("audio cleanup processes selected clips together and exports only the selected changes", async ({ page }, testInfo) => {

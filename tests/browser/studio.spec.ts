@@ -1,5 +1,6 @@
 import { verifyReferenceMascot } from "./mascot-acceptance";
 import { test, expect } from "@playwright/test";
+import { GifWriter } from "omggif";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -3189,7 +3190,7 @@ test("upload creates an automatic first cut before editor entry, preserves origi
   await expect(page.locator(".timeline-clip")).toHaveCount(2);
   expect(edits).toBe(1);
   expect(speech).toBe(1);
-  await expect(page.getByRole("status")).toContainText("first cut is ready");
+  await expect(page.getByRole("status").filter({ hasText: "first cut is ready" })).toBeVisible();
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
   await page.getByRole("button", { name: "Redo", exact: true }).click();
@@ -4392,6 +4393,84 @@ test("selected inspector tabs, filter previews, safe section scrolling, slider r
     path: "outputs/editor-selected-inspector.png",
     fullPage: true,
   });
+});
+
+test("GIFs animate after a library drop and media overlays snap to the canvas center", async ({ page }, testInfo) => {
+  await authenticated(page);
+  let saved: any;
+  await page.route("**/api/projects", (r) => {
+    if (r.request().method() === "POST") saved = r.request().postDataJSON().document;
+    return r.fulfill({ json: r.request().method() === "GET" ? { projects: [] } : { ok: true } });
+  });
+  const gif = new Uint8Array(4096);
+  const writer = new GifWriter(gif, 32, 32, { loop: 0, palette: [0xff0000, 0x0000ff] });
+  writer.addFrame(0, 0, 32, 32, Array(1024).fill(0), { delay: 50 });
+  writer.addFrame(0, 0, 32, 32, Array(1024).fill(1), { delay: 50 });
+
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await sendUploadWithoutAutomaticEdits(page);
+  await page.getByRole("button", { name: "Overlays workspace", exact: true }).click();
+  await page.getByRole("button", { name: "Import overlay", exact: true }).click({ noWaitAfter: true });
+  await page.locator("input[type=file]").nth(1).setInputFiles({
+    name: "animated.gif", mimeType: "image/gif", buffer: Buffer.from(gif.subarray(0, writer.end())),
+  });
+  const overlays = page.locator(".overlay-row .sequence-item");
+  await expect(overlays).toHaveCount(1);
+  const remove = page.getByRole("button", { name: "Delete", exact: true });
+  await remove.click();
+  await expect(overlays).toHaveCount(0);
+  const row = page.locator(".overlay-row").first();
+  await page.locator(".source-card").filter({ hasText: "animated.gif" })
+    .dragTo(row, { targetPosition: { x: 114, y: 30 } });
+  await expect(overlays).toHaveCount(1);
+
+  const canvas = page.getByLabel("Video preview", { exact: true });
+  const playhead = page.getByLabel("Timeline playhead", { exact: true });
+  const snapOverlay = async () => {
+    const box = (await canvas.boundingBox())!;
+    const move = (await page.getByRole("button", { name: "Move selected layer", exact: true }).boundingBox())!;
+    await page.mouse.move(move.x + move.width / 2, move.y + move.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2 + 4);
+    await expect(page.locator(".preview-alignment-guide")).toBeVisible();
+    await page.mouse.up();
+    await expect.poll(() => saved?.overlays?.[0] && [saved.overlays[0].x, saved.overlays[0].y]).toEqual([0.5, 0.5]);
+  };
+  await playhead.fill("0.25");
+  await page.getByRole("button", { name: "Select overlay on video: animated.gif", exact: true }).click();
+  await snapOverlay();
+  const centerColor = () => canvas.evaluate((el: HTMLCanvasElement) => {
+    const [red, , blue] = el.getContext("2d")!
+      .getImageData(Math.floor(el.width / 2), Math.floor(el.height / 2), 1, 1).data;
+    return red > 200 && blue < 50 ? "red" : blue > 200 && red < 50 ? "blue" : "other";
+  });
+  await expect.poll(centerColor).toBe("red");
+  await playhead.fill("0.75");
+  await expect.poll(centerColor).toBe("blue");
+  await playhead.fill("1.25");
+  await expect.poll(centerColor).toBe("red");
+
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const download = page.waitForEvent("download", { timeout: 60000 });
+  await page.getByRole("button", { name: "Export video", exact: true }).click();
+  const output = testInfo.outputPath("animated-overlay.mp4");
+  await (await download).saveAs(output);
+  const pixel = (time: string) => execFileSync("ffmpeg", [
+    "-v", "error", "-ss", time, "-i", output, "-vf", "crop=4:4,scale=1:1",
+    "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+  ]);
+  expect(pixel("0.25")[0]).toBeGreaterThan(200);
+  expect(pixel("0.75")[2]).toBeGreaterThan(200);
+
+  await remove.click();
+  await expect(overlays).toHaveCount(0);
+  await page.locator(".source-card").filter({ hasText: "fixture.mp4" })
+    .dragTo(row, { targetPosition: { x: 114, y: 30 } });
+  await expect(overlays).toHaveCount(1);
+  await playhead.fill("0.25");
+  await page.getByRole("button", { name: "Select overlay on video: fixture.mp4", exact: true }).click();
+  await snapOverlay();
 });
 
 test("audio cleanup processes selected clips together and exports only the selected changes", async ({ page }, testInfo) => {
@@ -5944,6 +6023,49 @@ test("Eva places editable template boxes independently and near-end play restart
     .poll(() => playhead.inputValue().then(Number))
     .toBeGreaterThan(0.1);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
+});
+
+test("Publik first cut overlaps two source jobs and keeps stable word IDs in source order", async ({ page }) => {
+  await authenticated(page);
+  await page.route("**/api/session", (r) => r.fulfill({
+    json: { ...session, profile: { ...session.profile, choice: "publik" } },
+  }));
+  let uploads = 0;
+  const starts: string[] = [];
+  let finalWords: { id: string; clip: number; text: string }[] = [];
+  await page.route("**/api/ai/speech-source/*", (r) => r.fulfill({ json: { id: null, pending: false } }));
+  await page.route("**/api/ai/audio-upload", (r) =>
+    r.fulfill({ json: { id: `upl_overlap_${++uploads}`, uploadTicket: "fixture" } }));
+  await page.route("**/api/ai/audio-put", (r) => r.fulfill({ status: 200, body: "" }));
+  await page.route("**/api/ai/transcription-job", (r) => {
+    starts.push(r.request().postDataJSON().sourceId);
+    return r.fulfill({ json: { id: `trx_overlap_${starts.length}` } });
+  });
+  await page.route("**/api/ai/transcription-job/trx_overlap_*", (r) => {
+    if (starts.length < 2) return r.fulfill({ json: { status: "running" } });
+    const clip = Number(r.request().url().at(-1)) - 1;
+    return r.fulfill({ json: {
+      status: "completed",
+      words: [{ word: clip ? "Second." : "First.", start: 0.4, end: 1.1 }],
+    } });
+  });
+  await page.route("**/api/ai/edit", (r) => {
+    finalWords = r.request().postDataJSON().words;
+    return r.fulfill({ json: { cuts: [] } });
+  });
+  await openStudio(page);
+  const buffer = await readFile("outputs/fixture.mp4");
+  await page.locator("input[type=file]").first().setInputFiles(
+    ["first", "second"].map((name) => ({ name: name + ".mp4", mimeType: "video/mp4", buffer })),
+  );
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => starts.length).toBe(2);
+  await expect(page.getByRole("button", { name: "Split", exact: true })).toBeVisible({ timeout: 20000 });
+  expect(new Set(starts).size).toBe(2);
+  expect(uploads).toBe(2);
+  expect(finalWords.map(({ id, clip, text }) => [id, clip, text])).toEqual([
+    ["0:0", 0, "First."], ["1:1", 1, "Second."],
+  ]);
 });
 
 test("Publik invalid timing recovers for first-cut and captions without recreating the completed job", async ({

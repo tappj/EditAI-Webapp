@@ -121,7 +121,7 @@ await copyFile(
   "THIRD_PARTY_NOTICES.md",
   join(out, "notices/THIRD_PARTY_NOTICES.md"),
 );
-for (const name of ["GPL-2.0-or-later.txt", "GPL-3.0-or-later.txt", "Tesseract-Apache-2.0.txt", "franc-MIT.txt", "trigram-utils-MIT.txt", "n-gram-MIT.txt", "collapse-white-space-MIT.txt"])
+for (const name of ["GPL-2.0-or-later.txt", "GPL-3.0-or-later.txt", "Tesseract-Apache-2.0.txt", "franc-MIT.txt", "trigram-utils-MIT.txt", "n-gram-MIT.txt", "collapse-white-space-MIT.txt", "RNNoise-BSD-3-Clause.txt", "omggif-MIT.txt"])
   await copyFile(join("LICENSES", name), join(out, "notices", name));
 
 if (customNative)
@@ -168,7 +168,7 @@ await writeFile(
   JSON.stringify(
     {
       name: "editai-desktop",
-      version: "1.0.4",
+      version: "1.0.5",
       type: "module",
       main: "main.mjs",
       description: "EditAI local video editing studio",

@@ -6,8 +6,9 @@ import { desktop, isNative, type MediaResource } from "./desktop";
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import type { Document, Source, TextLayer } from "./model";
 import { atTime, audioSourceIndex, duration, cssFilter, textTiming, appearance } from "./model";
-import { CLEAN_AUDIO_MIME, cleanAudioOutput } from "./audio-cleanup";
+import { CLEAN_AUDIO_MIME, cleanAudioPCM, cleanAudioInput, cleanAudioOutput, cleanupSamples } from "./audio-cleanup";
 import { ColorRenderer } from "./color";
+import { isGif, loadGif } from "./gif";
 let instance: FFmpeg | undefined;
 let loading: Promise<FFmpeg> | undefined;
 let loadController: AbortController | undefined;
@@ -75,9 +76,10 @@ export async function cleanAudio(media: MediaResource, duration: number, signal?
     signal?.throwIfAborted();
     return result ? new Blob([result], { type: CLEAN_AUDIO_MIME }) : null;
   }
-  const args = cleanAudioOutput(duration);
+  const args = cleanAudioPCM(duration);
   const engine = await ffmpeg();
   const input = "cleanup-" + crypto.randomUUID();
+  const raw = input + ".pcm";
   const output = input + ".m4a";
   let missingAudio = false;
   const observe = ({ message }: { message: string }) => {
@@ -89,17 +91,28 @@ export async function cleanAudio(media: MediaResource, duration: number, signal?
     const bytes = new Uint8Array(await media.arrayBuffer());
     signal?.throwIfAborted();
     await engine.writeFile(input, bytes);
-    const status = await engine.exec(["-i", input, ...args, output]);
+    const status = await engine.exec(["-i", input, ...args, raw]);
     signal?.throwIfAborted();
     if (status !== 0) {
       if (missingAudio) return null;
       throw Error("This clip’s audio could not be cleaned.");
     }
-    return new Blob([new Uint8Array(await engine.readFile(output) as Uint8Array)],
-      { type: CLEAN_AUDIO_MIME });
+    const { denoiseSpeech } = await import("./speech-denoise");
+    const { pcm, channels } = cleanupSamples(await engine.readFile(raw) as Uint8Array);
+    const cleaned = await denoiseSpeech(pcm, channels, async () => {
+      const response = await fetch("/speech/rnnoise.wasm", { signal });
+      if (!response.ok) throw Error("The audio cleanup model could not load.");
+      return response.arrayBuffer();
+    }, signal);
+    signal?.throwIfAborted();
+    await engine.writeFile(raw, cleaned.pcm);
+    if (await engine.exec([...cleanAudioInput(channels), "-i", raw, ...cleanAudioOutput, output]) !== 0)
+      throw Error("This clip’s audio could not be cleaned.");
+    return new Blob([new Uint8Array(await engine.readFile(output) as Uint8Array)], { type: CLEAN_AUDIO_MIME });
   } finally {
     engine.off("log", observe);
     await engine.deleteFile(input).catch(() => {});
+    await engine.deleteFile(raw).catch(() => {});
     await engine.deleteFile(output).catch(() => {});
   }
 }
@@ -223,9 +236,10 @@ export async function probe(file: File): Promise<Source> {
   if (!file.size) throw Error("This file is empty. Choose another file.");
   if (file.size > 1024 * 1024 * 1024)
     throw Error("Choose media smaller than 1 GB.");
-  const kind = file.type.startsWith("audio/")
+  const mime = isGif(file.type, file.name) ? "image/gif" : file.type;
+  const kind = mime.startsWith("audio/")
     ? "audio"
-    : file.type.startsWith("image/")
+    : mime.startsWith("image/")
       ? "image"
       : "video";
   if (kind === "image") {
@@ -239,7 +253,7 @@ export async function probe(file: File): Promise<Source> {
       width,
       height,
       kind,
-      mime: file.type,
+      mime,
       bytes: file.size,
     };
   }
@@ -446,6 +460,8 @@ export class Player {
   urls: Record<string, string>;
   videos = new Map<number | string, HTMLVideoElement | HTMLAudioElement>();
   images = new Map<number | string, HTMLImageElement>();
+  private gifs = new Map<string, Awaited<ReturnType<typeof loadGif>>>();
+  private loadingGifs = new Map<string, ReturnType<typeof loadGif>>();
   ctx: AudioContext | null = null;
   dest: MediaStreamAudioDestinationNode | null = null;
   nodes = new Map<number | string, GainNode>();
@@ -484,6 +500,21 @@ export class Player {
   }
   async init() {
     if (this.disposed) return;
+    const sources = new Set([...this.doc.segments, ...this.doc.overlays].map(({ sourceIndex }) => sourceIndex));
+    for (const index of sources) {
+      const source = this.doc.sources[index];
+      const url = this.urls[source.id];
+      if (!url || !isGif(source.mime, source.name) || this.gifs.has(source.id)) continue;
+      const pending = this.loadingGifs.get(source.id) ?? loadGif(url);
+      this.loadingGifs.set(source.id, pending);
+      try {
+        const frame = await pending;
+        if (this.disposed) return;
+        this.gifs.set(source.id, frame);
+      } finally {
+        this.loadingGifs.delete(source.id);
+      }
+    }
     const cleanMain = new Set(this.doc.segments.filter((clip) => clip.audioCleanup)
       .map((clip) => audioSourceIndex(this.doc, clip)));
     const layers = [...this.doc.overlays, ...this.doc.audio];
@@ -512,6 +543,7 @@ export class Player {
       const url = this.urls[s.id];
       if (!url) continue;
       if (s.kind === "image") {
+        if (isGif(s.mime, s.name)) continue;
         if (!this.images.has(i)) {
           const img = new Image();
           img.src = url;
@@ -622,6 +654,9 @@ export class Player {
     if (this.exportFrames?.has("main")) return this.exportFrames.get("main");
     const at = atTime(this.doc, this.time);
     if (!at) return undefined;
+    const source = this.doc.sources[at.segment.sourceIndex];
+    if (isGif(source.mime, source.name))
+      return this.gifs.get(source.id)?.(at.sourceTime);
     return (
       this.images.get(at.segment.sourceIndex) ||
       this.videos.get("main:" + (at.index % 3)) ||
@@ -632,6 +667,7 @@ export class Player {
     const media = this.mainMedia();
     return (
       !!this.exportFrames ||
+      media instanceof HTMLCanvasElement ||
       media instanceof HTMLImageElement ||
       (media instanceof HTMLVideoElement &&
         !media.error &&
@@ -846,11 +882,12 @@ export class Player {
     }
     for (const o of this.doc.overlays) {
       if (this.time < o.start || this.time >= o.end) continue;
+      const s = this.doc.sources[o.sourceIndex];
       const media =
-          this.exportFrames?.get(o.id) ||
-          this.images.get(o.id) ||
-          this.videos.get(o.id),
-        s = this.doc.sources[o.sourceIndex];
+        this.exportFrames?.get(o.id) ||
+        this.gifs.get(s.id)?.(o.sourceStart + (this.time - o.start) * (o.speed ?? 1)) ||
+        this.images.get(o.id) ||
+        this.videos.get(o.id);
       if (
         media &&
         (media instanceof HTMLCanvasElement ||
@@ -1020,6 +1057,8 @@ export class Player {
     void this.ctx?.close();
     this.color?.destroy();
     this.videos.clear();
+    this.gifs.clear();
+    this.loadingGifs.clear();
   }
   async renderFrame(time: number) {
     this.pause();

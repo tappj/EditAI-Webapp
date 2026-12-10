@@ -347,6 +347,23 @@ test("reference zoom beats are source-anchored, preserve speech and reject inval
   assert.deepEqual(d, original);
 });
 
+test("a held punch-in starts and ends on hard cuts without changing the audio or timing", async () => {
+  const { cameraZoomAt } = await import("../lib/editor/motion.ts");
+  const d = fixture();
+  const edited = applyOperations(d, [{
+    kind: "zoomRange", target: d.segments[0].id,
+    start: 2, end: 4, value: 1.2, text: "hold",
+  }]);
+  assert.deepEqual(edited.segments.map(({ start, end, volume }) => [start, end, volume]),
+    [[0, 2, 1], [2, 4, 1], [4, 10, 1]]);
+  const [before, beat, after] = edited.segments.map((clip) => clip.appearance.cameraZoom);
+  assert.equal(cameraZoomAt(before, 1.999), 1);
+  assert.equal(cameraZoomAt(beat, 2), 1.2);
+  assert.equal(cameraZoomAt(beat, 3.999), 1.2);
+  assert.equal(cameraZoomAt(after, 4), 1);
+  assert.deepEqual(edited.words, d.words);
+});
+
 test("chat accepts the editor's image overlays and source rounding tolerance without accepting real overruns", () => {
   const d = fixture();
   d.sources[0].duration = 120;

@@ -252,12 +252,9 @@ export function PreviewHandles({
     }
     const rawX = e.clientX - g.x,
       rawY = e.clientY - g.y;
-    if (g.handle === "move" && g.textId) {
-      if (Math.hypot(rawX, rawY) < 3 && (!g.next || g.next === g.base)) return;
-      const text = g.base.texts.find((item) => item.id === g.textId);
-      if (!text) return;
-      const x = clamp(text.x + rawX / bounds.width, 0, 1);
-      const y = clamp(text.y + rawY / bounds.height, 0, 1);
+    const snapPosition = (original: { x: number; y: number }) => {
+      const x = clamp(original.x + rawX / bounds.width, 0, 1);
+      const y = clamp(original.y + rawY / bounds.height, 0, 1);
       g.snapX = snapCanvasAxis(x, bounds.width, g.snapX);
       g.snapY = snapCanvasAxis(y, bounds.height, g.snapY);
       const position = { x: g.snapX ?? x, y: g.snapY ?? y };
@@ -266,6 +263,13 @@ export function PreviewHandles({
       setGuide(vertical
         ? { axis: "x", position: position.x }
         : g.snapY !== undefined ? { axis: "y", position: position.y } : null);
+      return position;
+    };
+    if (g.handle === "move" && g.textId) {
+      if (Math.hypot(rawX, rawY) < 3 && (!g.next || g.next === g.base)) return;
+      const text = g.base.texts.find((item) => item.id === g.textId);
+      if (!text) return;
+      const position = snapPosition(text);
       const moveCaptions = !onlySelectedText && isCaptionLayer(text);
       const next = {
         ...g.base,
@@ -328,8 +332,7 @@ export function PreviewHandles({
       layer.width = original.width * scale;
       layer.height = height * scale;
     } else if (g.handle === "move") {
-      layer.x = clamp(original.x + rawX / bounds.width, 0, 1);
-      layer.y = clamp(original.y + rawY / bounds.height, 0, 1);
+      Object.assign(layer, snapPosition(original));
     } else if ("width" in layer && "width" in original) {
       const source = d.sources[original.sourceIndex],
         oldW = original.width,

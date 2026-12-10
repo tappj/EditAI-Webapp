@@ -29,6 +29,7 @@ export type Source = {
   bytes?: number;
   libraryRole?: "overlay" | "audio";
   cleanupOf?: string;
+  cleanupVersion?: number;
   hasAudio?: boolean;
   primaryFootage?: true;
   transcribed?: boolean;
@@ -51,6 +52,7 @@ export type Appearance = MotionSettings & {
 };
 export type Segment = AudioFades & {
   audioCleanup?: boolean;
+  audioCleanupVersion?: number;
   id: string;
   sourceIndex: number;
   start: number;
@@ -105,6 +107,7 @@ export function isCaptionLayer(layer: TextLayer) {
 }
 export type Overlay = AudioFades & {
   audioCleanup?: boolean;
+  audioCleanupVersion?: number;
   /** Free rotation in canvas degrees, in addition to the source's quarter turns. */
   rotation?: number;
   height?: number;
@@ -124,6 +127,7 @@ export type Overlay = AudioFades & {
 };
 export type AudioLayer = {
   audioCleanup?: boolean;
+  audioCleanupVersion?: number;
   muted?: boolean;
   speed?: number;
   id: string;
@@ -224,7 +228,8 @@ export const duration = (d: Document) =>
 export function audioSourceIndex(d: Document, clip: Segment | Overlay | AudioLayer) {
   if (!clip.audioCleanup) return clip.sourceIndex;
   const sourceId = d.sources[clip.sourceIndex]?.id;
-  const cleaned = d.sources.findIndex((source) => source.cleanupOf === sourceId);
+  const cleaned = d.sources.findIndex((source) => source.cleanupOf === sourceId &&
+    (source.cleanupVersion ?? 1) === (clip.audioCleanupVersion ?? 1));
   return cleaned < 0 ? clip.sourceIndex : cleaned;
 }
 export function atTime(d: Document, t: number) {
@@ -257,15 +262,18 @@ export function validate(d: Document) {
     d.audio.length > 100
   )
     throw Error("This project exceeds the editor limits.");
-  const cleanedSources = new Set<string>();
+  const cleanedSources = new Map<string, Set<number>>();
   for (const source of d.sources) {
     if (source.cleanupOf !== undefined) {
       const original = d.sources.find((entry) => entry.id === source.cleanupOf);
+      const version = source.cleanupVersion ?? 1;
+      const versions = cleanedSources.get(source.cleanupOf) ?? new Set<number>();
       if (!original || original.cleanupOf !== undefined || original.kind === "image" ||
           source.kind !== "audio" || source.duration !== original.duration ||
-          cleanedSources.has(source.cleanupOf))
+          !Number.isSafeInteger(version) || version < 1 || versions.has(version))
         throw Error("Invalid cleaned audio source.");
-      cleanedSources.add(source.cleanupOf);
+      versions.add(version);
+      cleanedSources.set(source.cleanupOf, versions);
     }
     const progress = source.speechAlignment;
     if (
@@ -283,7 +291,7 @@ export function validate(d: Document) {
     const source = d.sources[clip.sourceIndex];
     if (source?.cleanupOf !== undefined || (clip.audioCleanup !== undefined &&
         (typeof clip.audioCleanup !== "boolean" ||
-          (clip.audioCleanup && !cleanedSources.has(source?.id)))))
+          (clip.audioCleanup && !cleanedSources.get(source?.id)?.has(clip.audioCleanupVersion ?? 1)))))
       throw Error("Invalid clip audio cleanup.");
   }
   const ids = new Set();
@@ -1180,6 +1188,7 @@ export function makeOverlay(d: Document, id: string, time: number) {
     id: clip.id,
     sourceIndex: clip.sourceIndex,
     audioCleanup: clip.audioCleanup,
+    audioCleanupVersion: clip.audioCleanupVersion,
     sourceStart: clip.start,
     start,
     end: Math.min(len, start + segmentDuration(clip)),

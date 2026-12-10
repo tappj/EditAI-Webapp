@@ -9,25 +9,29 @@ import {
 import { finalQuietCuts, type AudioRange } from "./audio-final-check.ts";
 import { detectedThroatClears } from "./throat-clears";
 export const QUIET_CUT_VERSION = 11;
+const evidenceCache = new WeakMap<Blob, ReturnType<typeof measureAudioEvidence>>();
+
+// Reuse decoded samples and VAD when checking the same WAV after text recovery.
+export function prepareAudioEvidence(audio: Blob) {
+  let pending = evidenceCache.get(audio);
+  if (!pending) {
+    pending = measureAudioEvidence(audio);
+    evidenceCache.set(audio, pending);
+    void pending.then((result) => {
+      if (!result?.regions) evidenceCache.delete(audio);
+    }, () => evidenceCache.delete(audio));
+  }
+  return pending;
+}
+
 // Read our own FFmpeg output (mono, 16-bit PCM WAV), never a guessed source encoding.
-export async function quietPauses(
-  audio: Blob,
-  words: Word[],
-  clip: number,
-  offset = 0,
-  onSpeechAnalyzed?: (
-    complete: boolean,
-    bounds?: Record<string, AudioWordBound>,
-    regions?: AudioRange[],
-  ) => void,
-) {
+async function measureAudioEvidence(audio: Blob) {
   const buffer = await audio.arrayBuffer(),
     view = new DataView(buffer);
   const tag = (i: number) =>
     String.fromCharCode(...new Uint8Array(buffer, i, 4));
   if (buffer.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") {
-    onSpeechAnalyzed?.(false);
-    return [];
+    return null;
   }
   let rate = 0,
     bits = 0,
@@ -50,12 +54,30 @@ export async function quietPauses(
     i += 8 + n + (n % 2);
   }
   if (!data || channels !== 1 || bits !== 16 || !rate) {
-    onSpeechAnalyzed?.(false);
-    return [];
+    return null;
   }
   const samples = new Float32Array(Math.floor(size / 2));
   for (let i = 0; i < samples.length; i++)
     samples[i] = view.getInt16(data + i * 2, true) / 32768;
+  return { samples, rate, regions: await speechRegions(samples, rate) };
+}
+export async function quietPauses(
+  audio: Blob,
+  words: Word[],
+  clip: number,
+  offset = 0,
+  onSpeechAnalyzed?: (
+    complete: boolean,
+    bounds?: Record<string, AudioWordBound>,
+    regions?: AudioRange[],
+  ) => void,
+) {
+  const measured = await prepareAudioEvidence(audio);
+  if (!measured) {
+    onSpeechAnalyzed?.(false);
+    return [];
+  }
+  const { samples, rate, regions } = measured;
   const local = words
     .filter((w) => w.clip === clip && w.end > offset)
     .map((w) => ({
@@ -63,7 +85,6 @@ export async function quietPauses(
       start: Math.max(0, w.start - offset),
       end: w.end - offset,
     }));
-  const regions = await speechRegions(samples, rate);
   const bounds = regions ? wordAudioBounds(samples, rate, local, offset) : undefined;
   const first = local[0], onset = regions?.[0]?.start;
   if (offset === 0 && bounds && first && !bounds[first.id] && onset != null &&

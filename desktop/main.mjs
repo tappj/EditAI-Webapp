@@ -472,6 +472,7 @@ async function startDesktop() {
     video = new NativeVideo({
       ffmpeg: binary("ffmpeg"),
       ffprobe: binary("ffprobe"),
+      noiseModel: join(renderer, "speech", "rnnoise.wasm"),
       store,
       chooseDestination: async () => {
         const folder = app.getPath("downloads");

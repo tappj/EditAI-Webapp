@@ -7,7 +7,9 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { LocalStore, LocalBucket } from "../local-store.mjs";
 
-test("Publik speech recovery, ten-project batch quota isolation, and account deletion", async () => {
+test("Publik speech recovery, ten-project batch quota isolation, and account deletion", async (t) => {
+  // Keep hourly quota seeds and all requests in the same window, even when CI starts on the hour.
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(Date.UTC(2026, 11, 10, 12, 30)) });
   const dir = await mkdtemp(join(tmpdir(), "editai-alignment-"));
   const module = join(dir, "api.mjs");
   await build({

@@ -4606,3 +4606,26 @@ locally and on the live site with fixture authentication and real FFmpeg export.
 The test used a synthetic low-frequency rumble and a separate higher-frequency
 tone to check that only the selected portion was cleaned and the higher tone
 remained audible.
+
+## December 9, 2026 — EditAI 1.0.5 editor updates
+
+GitHub PR #8 merged the editor updates into main. Sites version 219 deployed
+the matching source tree to editai.it.com. Typecheck, 185 unit tests, 44 desktop
+contract tests, and the web and desktop builds passed. The seven targeted
+browser cases passed in each of Chromium and WebKit, locally on a fresh Worker
+and against the public deployment. They covered initial cut setup and
+cancellation, overlapping source jobs and stable word IDs, deferred audio
+evidence, selected-clip cleanup and export, animated GIF import and export, and
+preview snapping. The browser runs used fixture authentication and AI responses
+with real media decoding and rendering. A separate public request returned the
+Publik sign-in gate.
+
+In a three-run, two-source Auto Cut fixture benchmark, the median fell from
+7.38 to 3.85 seconds with identical word IDs and cut boundaries. The fixture
+simulated provider latency. On the owner's local kitchen clip, the tested
+350 ms kitchen-noise interval was 4.5 to 5.6 dB quieter across the new browser
+and desktop paths. The measured narration intervals changed by about 0.2 to
+1.1 dB. The clip and its exports remained local.
+
+The download manifest now lists the published, installed-tested Mac 1.0.5
+release. See the desktop record for notarization and installer verification.

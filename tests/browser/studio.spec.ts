@@ -4953,12 +4953,39 @@ test("timeline toolbar, centered rename and inline microphone recording preserve
   const source = saved.document.sources.at(-1);
   expect(source.kind).toBe("audio");
   expect(source.mime).toBe("audio/wav");
+  expect(source.voiceRecording).toBe(true);
   expect(source.duration).toBeGreaterThan(1);
   await expect(page.locator(".audio-row .source-waveform")).toBeVisible();
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.locator(".audio-row .layer-clip")).toHaveCount(0);
   await page.getByRole("button", { name: "Redo", exact: true }).click();
   await expect.poll(() => saved?.document?.audio.length).toBe(1);
+  let requests = 0;
+  await page.route("**/api/ai/transcribe", async (route) => {
+    requests++;
+    expect(route.request().headers()["content-type"]).toMatch(/multipart\/form-data/);
+    await route.fulfill({ json: { words: [
+      { word: "Recorded", start: 0.2, end: 0.5 },
+      { word: "voice.", start: 0.6, end: 0.9 },
+    ] } });
+  });
+  await page.getByRole("button", { name: "Open EditAI chat", exact: true }).click();
+  const prompt = page.getByRole("textbox", { name: "Message EditAI" });
+  const captionRecording = async () => {
+    await prompt.fill("Add captions over my voice recorded audio");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+  };
+  await captionRecording();
+  await expect(page.getByText("Added captions to the voice recordings on your timeline.", { exact: true })).toHaveCount(1);
+  const layer = saved.document.texts.find((text: any) => text.text === "Recorded voice.");
+  expect(layer.anchor.audioSourceId).toBe(source.id);
+  expect(layer.anchor.segmentId).toBe(saved.document.audio[0].id);
+  expect(layer.start).toBeCloseTo(1.18, 1);
+  expect(saved.document.words.every((word: any) => saved.document.sources[word.clip].id === source.id)).toBe(true);
+  expect(saved.document.texts.some((text: any) => text.text === "Keep this edit while recording")).toBe(true);
+  await captionRecording();
+  await expect(page.getByText("Added captions to the voice recordings on your timeline.", { exact: true })).toHaveCount(2);
+  expect(requests).toBe(1);
   for (const width of [390, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     expect(
@@ -7127,6 +7154,40 @@ test("same-source hard cuts keep decoded color frames and export without animati
   });
 });
 
+test("blank timeline releases pointer focus without changing clip selection controls", async ({ page }) => {
+  await authenticated(page);
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await sendUploadWithoutAutomaticEdits(page);
+
+  const clip = page.locator(".timeline-clip").first();
+  const blankTrack = page.locator(".overlay-row").first();
+  const clickBlank = () => blankTrack.click({ position: { x: 150, y: 20 } });
+  await clip.click();
+  await clip.focus();
+  await expect(clip).toHaveAttribute("aria-pressed", "true");
+  await expect(clip).toHaveCSS("outline-style", "none");
+  await clickBlank();
+  await expect(clip).not.toBeFocused();
+  await expect(clip).toHaveAttribute("aria-pressed", "false");
+
+  await page.getByRole("button", { name: "Open EditAI chat", exact: true }).click();
+  const composer = page.getByRole("textbox", { name: "Message EditAI" });
+  await composer.click();
+  await composer.pressSequentially("one two");
+  await expect(composer).toHaveValue("one two");
+  await expect(page.locator(".chat-panel form")).toHaveCSS("outline-style", "none");
+  await clickBlank();
+  await expect(composer).not.toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await expect(composer).toHaveValue("one two");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".editor")).not.toHaveAttribute("data-pointer-focus");
+});
+
 test("blank timeline deselects clips and new text starts with Medium TikTok Sans first", async ({
   page,
 }) => {
@@ -7136,7 +7197,7 @@ test("blank timeline deselects clips and new text starts with Medium TikTok Sans
     .locator("input[type=file]")
     .first()
     .setInputFiles(join(process.cwd(), "outputs/fixture.mp4"));
-  await sendUpload(page);
+  await sendUploadWithoutAutomaticEdits(page);
   await page.locator(".timeline-clip").first().click();
   await expect(page.locator(".timeline-clip.selected")).toHaveCount(1);
   await page

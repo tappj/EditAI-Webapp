@@ -100,10 +100,10 @@ export async function reusableMedia(
 
 export function reuseSource(doc: Document, source: Source, role: ReusableMediaRole) {
   if (doc.sources.some(({ id }) => id === source.id)) return doc;
-  const { id, name, duration, width, height, kind, mime, bytes } = source;
+  const { id, name, duration, width, height, kind, mime, bytes, voiceRecording } = source;
   return validate({
     ...doc,
-    sources: [...doc.sources, { id, name, duration, width, height, kind, mime, bytes, libraryRole: role }],
+    sources: [...doc.sources, { id, name, duration, width, height, kind, mime, bytes, voiceRecording, libraryRole: role }],
   });
 }
 

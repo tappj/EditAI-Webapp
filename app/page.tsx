@@ -106,6 +106,7 @@ import {
   segmentDuration,
   split,
   captions,
+  voiceCaptionClips,
   filters,
   isCaptionLayer,
   applyCuts,
@@ -239,7 +240,7 @@ import {
 } from "@/lib/editor/timeline";
 import { CLEAN_AUDIO_VERSION } from "@/lib/editor/audio-cleanup";
 import { warmSpeechDetector } from "@/lib/editor/speech-regions";
-import { asksForAutomaticCut, needsCutEvidence, pauseCutScope } from "@/lib/editor/chat-cut";
+import { asksForAutomaticCut, needsCutEvidence, pauseCutScope, requestsSpeechCaptions, requestsVoiceCaptions } from "@/lib/editor/chat-cut";
 import { quietPauses, prepareAudioEvidence, QUIET_CUT_VERSION } from "@/lib/editor/audio-evidence";
 import { recordSpeechRegions, requireAudioAnalysis } from "@/lib/editor/audio-final-check";
 type Screen =
@@ -501,6 +502,7 @@ export default function App({
     [renameSaving, setRenameSaving] = useState(false),
     [renameError, setRenameError] = useState("");
   const promptField = useRef<HTMLTextAreaElement>(null);
+  const editorRoot = useRef<HTMLDivElement>(null);
   const promptRecall = useRef<{ index: number; draft: string } | null>(null);
   const promptCaretFrame = useRef<number | null>(null);
   function cancelPromptCaret() {
@@ -1446,6 +1448,7 @@ export default function App({
   }, [textFonts, fail]);
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
+      if (e.key === "Tab") editorRoot.current?.removeAttribute("data-pointer-focus");
       if (
         (e.target as HTMLElement).closest(
           "input,textarea,select,[contenteditable]",
@@ -2597,7 +2600,7 @@ export default function App({
     picker.accept = kind === "audio" ? "audio/*,video/*" : "video/*,image/*";
     picker.click();
   }
-  async function addMedia(files: File[], drop?: MediaDrop) {
+  async function addMedia(files: File[], drop?: MediaDrop, voiceRecording = false) {
     if (!doc) return;
     const projectId = project!.id;
     const kind = mediaKind.current;
@@ -2616,6 +2619,7 @@ export default function App({
       for (const f of await orderRecordings(files)) {
         activeSignal?.throwIfAborted();
         const source = await probe(f);
+        if (voiceRecording) source.voiceRecording = true;
         addedBytes += source.bytes ?? 0;
         if (startBytes + addedBytes > PROJECT_MEDIA_BYTES) throw Error(PROJECT_STORAGE_ERROR);
         const track = drop?.track ?? (kind === "audio" ? "audio" : kind === "overlay" ? "overlays" : "segments");
@@ -2909,20 +2913,23 @@ export default function App({
     contextProject: Project | null = projectRef.current,
     allowNoSpeech: boolean | "reference" = false,
     background = false,
+    captionScope?: "all" | "voice",
   ) {
     const grant = allowNoSpeech === true ? contextProject?.firstCutTask?.batchGrant : undefined;
-    const pendingVideos = d.sources.filter((source) => source.kind === "video" && !source.transcribed);
-    if (pendingVideos.some((source) => source.duration > 900))
+    const voiceSources = new Set(captionScope ? voiceCaptionClips(d).map((clip) => clip.sourceIndex) : []);
+    const wanted = (source: Source, index: number) =>
+      (captionScope !== "voice" && source.kind === "video") || voiceSources.has(index);
+    const pending = d.sources.filter((source, index) => wanted(source, index) && !source.transcribed);
+    const hasWords = (words: Word[]) => words.some((word) => wanted(d.sources[word.clip], word.clip));
+    if (pending.some((source) => source.duration > 900))
       throw Error("AI features support videos up to 15 minutes per source. Trim or split the original first.");
-    if (pendingVideos.length) warmSpeechDetector();
-    if (
-      d.sources.filter((s) => s.kind === "video").every((s) => s.transcribed)
-    ) {
-      if (!d.words.length) {
+    if (pending.length) warmSpeechDetector();
+    if (!pending.length) {
+      if (!hasWords(d.words)) {
         if (allowNoSpeech) return d;
         throw Error(NO_AUDIO);
       }
-      if (d.quietCutVersion === QUIET_CUT_VERSION) return d;
+      if (captionScope === "voice" || d.quietCutVersion === QUIET_CUT_VERSION) return d;
       const refreshed = structuredClone(d);
       refreshed.quietCuts = [];
       refreshed.speechRegions = [];
@@ -2978,7 +2985,7 @@ export default function App({
     const wordIds = new Set(words.map((word) => word.id));
     let wordOrdinal = words.length;
     let speechComplete = true;
-    const refreshCachedAudio = d.quietCutVersion !== QUIET_CUT_VERSION;
+    const refreshCachedAudio = captionScope !== "voice" && d.quietCutVersion !== QUIET_CUT_VERSION;
     if (refreshCachedAudio) {
       out.quietCuts = [];
       out.speechRegions = [];
@@ -3038,11 +3045,11 @@ export default function App({
     try {
       for (let i = 0; i < d.sources.length; i++) {
         const s = d.sources[i];
-        if (s.kind !== "video") continue;
+        if (!wanted(s, i)) continue;
         const speechApi = (path: string, body?: unknown) =>
           api(path, body, undefined, grant, s.id);
         if (s.transcribed) {
-          if (refreshCachedAudio && words.some((word) => word.clip === i)) {
+          if (s.kind === "video" && refreshCachedAudio && words.some((word) => word.clip === i)) {
             setBusy("Checking speech pauses");
             const media = await loadMedia(s.id);
             if (!media) throw Error("Source media is missing.");
@@ -3158,8 +3165,7 @@ export default function App({
                 }
                 throw error;
               }
-              out.quietCuts ??= [];
-              out.quietCuts.push(
+              if (s.kind === "video") (out.quietCuts ??= []).push(
                 ...(await quietPauses(
                   audio,
                   words,
@@ -3198,7 +3204,7 @@ export default function App({
         };
         try {
           let evidenceAudio: Blob | undefined;
-          const rebuildAcousticEvidence = refreshCachedAudio &&
+          const rebuildAcousticEvidence = s.kind === "video" && refreshCachedAudio &&
             (out.sources[i].speechAlignment?.until ?? 0) > 0;
           const sourceWords = () => words
             .filter((word) => word.clip === i)
@@ -3229,7 +3235,7 @@ export default function App({
             // checkpoints still commit in the same source order as before.
             if (automaticCut || allowNoSpeech === "reference") {
               const next = d.sources.findIndex((source, index) =>
-                index > i && source.kind === "video" && !source.transcribed && !source.speechAlignment);
+                index > i && wanted(source, index) && !source.transcribed && !source.speechAlignment);
               if (next >= 0) void prepareSource(next);
             }
             if (out.sources[i].speechJob !== jobId) {
@@ -3261,8 +3267,7 @@ export default function App({
                 evidenceAudio ??= await audioSection(0, s.duration);
                 try {
                   addWords(recognize(job));
-                  out.quietCuts ??= [];
-                  out.quietCuts.push(
+                  if (s.kind === "video") (out.quietCuts ??= []).push(
                     ...(await quietPauses(
                       evidenceAudio,
                       words,
@@ -3386,9 +3391,9 @@ export default function App({
     }
     words.sort((a, b) => a.clip - b.clip || a.start - b.start);
     out.words = words;
-    out.quietCutVersion = speechComplete ? QUIET_CUT_VERSION : 0;
+    if (captionScope !== "voice") out.quietCutVersion = speechComplete ? QUIET_CUT_VERSION : 0;
     await saveTranscriptCheckpoint();
-    if (!words.length && !allowNoSpeech) throw Error(NO_AUDIO);
+    if (!hasWords(words) && !allowNoSpeech) throw Error(NO_AUDIO);
     return out;
   }
   async function transcribe() {
@@ -3422,7 +3427,7 @@ export default function App({
   async function generateCaptions() {
     if (!doc) return;
     await run("Preparing captions", async () => {
-      change(captions(await ensureWords(doc), doc.captionFormat));
+      change(captions(await ensureWords(doc, projectRef.current, false, false, "all"), doc.captionFormat));
       setTool("captions");
     });
   }
@@ -3597,13 +3602,14 @@ export default function App({
           }
           if (!reference && asksForAutomaticCut(requestPrompt)) {
             const transcribed = await ensureWords(doc, initiatingProject, "reference");
-            if (!transcribed.words.some((word) => !isNonSpeechMarker(word.text))) {
+            const videoWords = transcribed.words.filter((word) => transcribed.sources[word.clip].kind === "video");
+            if (!videoWords.some((word) => !isNonSpeechMarker(word.text))) {
               await finishChatEdit(transcribed, "I found no spoken takes to auto-cut.");
               return;
             }
             requireAudioAnalysis(transcribed, QUIET_CUT_VERSION);
             setBusy("EditAI is creating your cut");
-            const plan = await api("ai/edit", { words: transcribed.words });
+            const plan = await api("ai/edit", { words: videoWords });
             await finishChatEdit(applyAutomaticCuts(transcribed, [
               ...planCuts(transcribed, plan), ...(transcribed.quietCuts || []),
             ]), "Applied Auto Cut to tighten the edit.");
@@ -3612,10 +3618,27 @@ export default function App({
           // Reference pacing needs source words before planning cuts; reuse cached
           // jobs/transcripts. Silent target footage can still receive a visual match.
           let context = doc;
+          const voiceOnly = requestsVoiceCaptions(requestPrompt);
+          const hasRecording = voiceCaptionClips(doc).length > 0;
+          const captionRequest = requestsSpeechCaptions(requestPrompt) && hasRecording &&
+            !/\b(?:future|later|placeholders?|script)\b/i.test(requestPrompt);
+          if (voiceOnly && captionRequest && !reference &&
+              !/\b(?:cut|trim|style|format|color|font|animate|position|translate)\b/i.test(requestPrompt)) {
+            const transcribed = await ensureWords(doc, initiatingProject, "reference", false, "voice");
+            const next = captions(transcribed, doc.captionFormat, true);
+            if (!next.texts.some((layer) => layer.anchor?.audioSourceId)) {
+              await finishChatEdit(transcribed, "I couldn’t detect speech in the voice recordings on your timeline.");
+            } else {
+              await finishChatEdit(next, "Added captions to the voice recordings on your timeline.");
+            }
+            return;
+          }
           const hasManualText = doc.texts.some((layer) => !isCaptionLayer(layer) && layer.text.trim());
           const knownTextOnly = isTextTemplateRequest(requestPrompt) ||
             (hasManualText && requestsExistingTextStyle(requestPrompt));
-          if ((reference || needsCutEvidence(requestPrompt)) &&
+          if (captionRequest) {
+            context = await ensureWords(doc, initiatingProject, "reference", false, voiceOnly ? "voice" : "all");
+          } else if ((reference || needsCutEvidence(requestPrompt)) &&
               !knownTextOnly && !explicitlyNoSpeech(requestPrompt) &&
               doc.segments.some(({ sourceIndex }) => {
                 const source = doc.sources[sourceIndex];
@@ -3627,7 +3650,9 @@ export default function App({
             if (!isReferenceSpeechWord(word.text) || isNonSpeechMarker(word.text)) return false;
             const midpoint = (word.start + word.end) / 2;
             return context.segments.some((segment) => segment.sourceIndex === word.clip &&
-              midpoint >= segment.start && midpoint < segment.end);
+              midpoint >= segment.start && midpoint < segment.end) ||
+              (captionRequest && voiceCaptionClips(context).some((clip) => clip.sourceIndex === word.clip &&
+                midpoint >= clip.sourceStart && midpoint < clip.sourceStart + (clip.end - clip.start) * (clip.speed ?? 1)));
           });
           const sourceDurations = context.sources.map((s) => s.duration);
           const referenceSequenceV1 = reference?.kind === "video" &&
@@ -3675,7 +3700,8 @@ export default function App({
             })),
             document: {
               ...context,
-              words: textMode ? [] : context.words,
+              words: textMode ? [] : context.words.filter((word) =>
+                captionRequest || context.sources[word.clip].kind === "video"),
               speechRegions: undefined,
               segments: context.segments.map((s) => ({
                 ...s,
@@ -3760,14 +3786,15 @@ export default function App({
           const styleCycle = reference ? reply.captionStyleCycle : undefined;
           const usesStyleCycle = styleCycle?.length > 0;
           const generateSpeechCaptions = reply.generateCaptions || reply.captionFormat;
-          if (generateSpeechCaptions) d = await ensureWords(d);
+          if (generateSpeechCaptions)
+            d = await ensureWords(d, initiatingProject, false, false, voiceOnly ? "voice" : "all");
           if (reply.referenceSequence != null) {
             if (!payload.referenceSequenceV1)
               throw Error("Eva returned a footage sequence for a text-only or existing edit.");
             d = assembleReference(d, reply.referenceSequence);
           }
           if (generateSpeechCaptions && !usesStyleCycle)
-            d = captions(d, reply.captionFormat || d.captionFormat);
+            d = captions(d, reply.captionFormat || d.captionFormat, voiceOnly);
           const fittedBoxes = new Set<string>();
           const boxContext = reference
             ? await prepareReferenceBoxes(reply.operations)
@@ -3791,10 +3818,10 @@ export default function App({
             // Regenerate against the final segments. Cutting prebuilt caption spans
             // can split a word into two layers and advance the cycle twice.
             d = applyCaptionStyleCycle(
-              captions(d, reply.captionFormat),
+              captions(d, reply.captionFormat, voiceOnly),
               styleCycle,
             );
-          } else if (reply.generateCaptions || reply.captionFormat) {
+          } else if (!voiceOnly && (reply.generateCaptions || reply.captionFormat)) {
             d = referenceCaptionPhrases(d, reply.captionPhrases);
           }
           if (reference) {
@@ -4742,7 +4769,17 @@ export default function App({
             {screen === "editor" && doc && (
               <div
                 className="editor"
+                ref={editorRoot}
                 onPointerDownCapture={(event) => {
+                  if (event.button === 0) {
+                    const editor = event.currentTarget;
+                    editor.setAttribute("data-pointer-focus", "");
+                    const focused = document.activeElement;
+                    // Timeline gestures prevent the browser's default focus change.
+                    if (focused instanceof HTMLElement && editor.contains(focused) &&
+                        !focused.contains(event.target as Node))
+                      focused.blur();
+                  }
                   if (
                     event.target instanceof HTMLInputElement &&
                     event.target.type === "range"
@@ -5643,7 +5680,7 @@ export default function App({
                           await addMedia([file], {
                             track: "audio",
                             time: voiceStart.current,
-                          });
+                          }, true);
                         }}
                       />
                     </div>

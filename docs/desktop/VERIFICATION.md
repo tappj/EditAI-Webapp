@@ -1056,3 +1056,20 @@ macOS ad-hoc bundle reported a resource-seal error, including on retry. The
 tested PR merge and branch source trees matched. The signed production
 bundle, installer and installed copy passed strict signature verification.
 The public v1.0.8 installer and 1.0.8 updater manifest resolved successfully.
+
+## December 11, 2026 — Mac 1.0.9 audio library
+
+The public Apple silicon update and DMG passed Developer ID verification,
+Apple notarization and Gatekeeper. CI run `48885600456` assembled the DMG
+from the signed ZIP. The mounted installer and the installed application
+matched the archive in that ZIP. The 1.0.8 installation was backed up at
+`outputs/audio-release/mac-before`.
+
+Installed acceptance covered the genuine account gate, real export, local
+speech and the focused audio library layout and import order. The audio test
+retried an import made while initial project creation was still active. A
+separate UI fixture initially hit a similar race during GIF import, then
+passed. The ad-hoc Mac PR job reproduced the resource-seal error documented
+for 1.0.8. The identical branch source passed its Mac QA job, both Windows
+jobs passed, and the signed production build passed independent acceptance.
+The public installer and 1.0.9 updater manifest both resolved.

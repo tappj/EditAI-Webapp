@@ -29,7 +29,13 @@ export function textWordStarts(d: Document, layer: TextLayer, duration: number):
   const displayed = textWords(layer.text);
   let starts = displayed.map((_, index) => index * duration / displayed.length);
   const anchor = layer.anchor;
-  const segment = anchor && d.segments.find(({ id }) => id === anchor.segmentId);
+  const audio = anchor?.audioSourceId && d.audio.find(({ id }) => id === anchor.segmentId);
+  const segment = audio ? {
+    sourceIndex: audio.sourceIndex,
+    start: audio.sourceStart,
+    end: audio.sourceStart + (audio.end - audio.start) * (audio.speed ?? 1),
+    speed: audio.speed ?? 1,
+  } : anchor && d.segments.find(({ id }) => id === anchor.segmentId);
   if (anchor && segment) {
     const onset = (word: Word) => {
       const bounds = d.wordAudioBounds?.[word.id];

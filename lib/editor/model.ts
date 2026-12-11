@@ -32,6 +32,7 @@ export type Source = {
   cleanupVersion?: number;
   hasAudio?: boolean;
   primaryFootage?: true;
+  voiceRecording?: true;
   transcribed?: boolean;
   speechJob?: string;
   speechAlignment?: { job: string; until: number };
@@ -101,7 +102,7 @@ export type TextLayer = {
   wordHighlightBackground?: string;
   wordHighlightScale?: number;
   wordIds?: string[];
-  anchor?: { segmentId: string; start: number; end: number };
+  anchor?: { segmentId: string; start: number; end: number; audioSourceId?: string };
 };
 export function isCaptionLayer(layer: TextLayer) {
   return layer.kind === "caption" || !!layer.anchor;
@@ -488,6 +489,16 @@ export function split(d: Document, id: string, sourceTime: number) {
 }
 export function textTiming(d: Document, t: TextLayer) {
   if (!t.anchor) return { start: t.start, end: t.end };
+  if (t.anchor.audioSourceId) {
+    const audio = d.audio.find((a) => a.id === t.anchor!.segmentId);
+    if (!audio || d.sources[audio.sourceIndex]?.id !== t.anchor.audioSourceId)
+      return { start: -1, end: -1 };
+    const speed = audio.speed ?? 1;
+    return {
+      start: audio.start + Math.max(0, t.anchor.start - audio.sourceStart) / speed,
+      end: Math.min(audio.end, audio.start + (t.anchor.end - audio.sourceStart) / speed),
+    };
+  }
   let p = 0;
   for (const s of d.segments) {
     if (s.id === t.anchor.segmentId)
@@ -575,7 +586,9 @@ export function fitTimelineLayers(d: Document, before?: Document) {
   return d;
 }
 
-export function captionWordsForSegment(d: Document, segment: Segment) {
+type CaptionSource = Pick<Segment, "sourceIndex" | "start" | "end" | "omitSpeechCaptions" | "volume">;
+
+export function captionWordsForSegment(d: Document, segment: CaptionSource) {
   if (segment.omitSpeechCaptions && segment.volume === 0) return [];
   return d.words.flatMap((word) => {
     if (word.clip !== segment.sourceIndex || isNonSpeechMarker(word.text))
@@ -596,15 +609,38 @@ export function captionWordsForSegment(d: Document, segment: Segment) {
     return [{ ...word, start, end }];
   });
 }
-export function captions(d: Document, format = d.captionFormat) {
+export function voiceCaptionClips(d: Document) {
+  return d.audio.filter((clip) => {
+    const source = d.sources[clip.sourceIndex];
+    return !clip.muted && clip.volume > 0 && source?.kind === "audio" &&
+      (source.voiceRecording || /^Voice recording .+\.wav$/i.test(source.name));
+  });
+}
+
+export function captions(d: Document, format = d.captionFormat, voiceOnly = false) {
   const out = structuredClone(d);
-  out.texts = out.texts.filter((t) => t.kind !== "caption" && !t.anchor);
+  out.texts = out.texts.filter((t) => !isCaptionLayer(t) || (voiceOnly && !t.anchor?.audioSourceId));
   out.captionFormat = format;
   let cursor = 0;
-  for (const [index, s] of out.segments.entries()) {
+  const placements: { segment: CaptionSource & Pick<Segment, "id" | "speed">;
+    at: number; next?: Segment; audioSourceId?: string }[] =
+    (voiceOnly ? [] : out.segments).map((segment, index) => {
+      const at = cursor;
+      cursor += segmentDuration(segment);
+      return { segment, at, next: out.segments[index + 1] };
+    });
+  for (const clip of voiceCaptionClips(out)) {
+    const speed = clip.speed ?? 1;
+    placements.push({
+      segment: { sourceIndex: clip.sourceIndex, volume: clip.volume, id: clip.id,
+        start: clip.sourceStart, end: clip.sourceStart + (clip.end - clip.start) * speed, speed },
+      at: clip.start,
+      audioSourceId: out.sources[clip.sourceIndex].id,
+    });
+  }
+  for (const { segment: s, at, next, audioSourceId } of placements) {
     const words = captionWordsForSegment(out, s);
     let group: Word[] = [];
-    const next = out.segments[index + 1];
     const emit = () => {
       if (!group.length) return;
       if (
@@ -634,8 +670,8 @@ export function captions(d: Document, format = d.captionFormat) {
         kind: "caption",
         id: crypto.randomUUID(),
         text: group.map((w) => w.text).join(" "),
-        start: cursor + (a - s.start) / s.speed,
-        end: cursor + (b - s.start) / s.speed,
+        start: at + (a - s.start) / s.speed,
+        end: at + (b - s.start) / s.speed,
         x: 0.5,
         y: format === "boxed" ? 0.5 : 0.78,
         size: 0.055,
@@ -644,7 +680,7 @@ export function captions(d: Document, format = d.captionFormat) {
         ...DEFAULT_TEXT_STYLE,
         animation: "none",
         ...out.captionStyle,
-        anchor: { segmentId: s.id, start: a, end: b },
+        anchor: { segmentId: s.id, start: a, end: b, ...(audioSourceId && { audioSourceId }) },
         wordIds: group.map(({ id }) => id),
       });
       const current = out.texts.at(-1)!;
@@ -691,7 +727,6 @@ export function captions(d: Document, format = d.captionFormat) {
       if (/[.!?]$/.test(w.text)) emit();
     }
     emit();
-    cursor += segmentDuration(s);
   }
   return out;
 }
@@ -748,7 +783,7 @@ export function applyCuts(
 ) {
   const out = structuredClone(d),
     texts = out.texts;
-  out.texts = texts.filter((t) => !t.anchor);
+  out.texts = texts.filter((t) => !t.anchor || t.anchor.audioSourceId);
   out.segments = out.segments.flatMap((s) => {
     let keep = [{ start: s.start, end: s.end }];
     const matching = cuts.filter((c) => c.clip === s.sourceIndex && (!c.segmentId || c.segmentId === s.id));
@@ -1109,7 +1144,7 @@ export function applyAutomaticCuts(
       const ids = new Set(keep.map((s) => s.id));
       legacy.segments = keep;
       legacy.texts = legacy.texts.filter(
-        (t) => !t.anchor || ids.has(t.anchor.segmentId),
+        (t) => !t.anchor || t.anchor.audioSourceId || ids.has(t.anchor.segmentId),
       );
     }
     return validate(legacy);

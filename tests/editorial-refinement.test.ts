@@ -282,3 +282,27 @@ test("coarse first-word timestamps do not protect a clearly silent recording lea
   assert.ok(trimmed.segments[0].end > 0.85);
   assert.deepEqual(trimmed.words, d.words);
 });
+
+test("reference captions keep one stable word across a punch-in boundary", async () => {
+  const { referenceCaptionPhrases } =
+    await import("../lib/editor/caption-phrases.ts");
+  const d = document();
+  d.segments = [{ ...d.segments[0], end: 1.6 }, { ...newSegment(0, 3), start: 1.6 }];
+  d.words = [
+    { id: "a", clip: 0, start: 0.5, end: 1.2, text: "I" },
+    { id: "b", clip: 0, start: 1.3, end: 1.8, text: "realize" },
+    { id: "c", clip: 0, start: 1.9, end: 2.5, text: "something." },
+  ];
+  const generated = captions(d);
+  const styled = referenceCaptionPhrases(generated, [
+    { firstWord: "a", lastWord: "b", text: "I REALIZE" },
+    { firstWord: "c", lastWord: "c", text: "something." },
+  ]);
+  assert.notEqual(styled, generated);
+  assert.deepEqual(styled.texts.map((t) => [t.text, t.wordIds]), [
+    ["I REALIZE", ["a", "b"]],
+    ["something.", ["c"]],
+  ]);
+  assert.equal(styled.texts[0].anchor?.end, 1.6);
+  assert.deepEqual(styled.words, d.words);
+});

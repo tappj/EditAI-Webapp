@@ -10,7 +10,6 @@ import {
   type RefObject,
   type PointerEvent,
 } from "react";
-import { Move } from "lucide-react";
 import { flushSync } from "react-dom";
 import { type Document, type TextLayer, isCaptionLayer, textTiming } from "@/lib/editor/model";
 import { appearance, type Appearance } from "@/lib/editor/model";
@@ -31,6 +30,7 @@ export function PreviewHandles({
   id,
   time,
   onlySelectedText,
+  group,
   onChange,
   onPreview,
   onSelect,
@@ -40,6 +40,7 @@ export function PreviewHandles({
   id: string;
   time: number;
   onlySelectedText: boolean;
+  group?: ReadonlySet<string>;
   onChange: (d: Document) => void;
   onPreview: (d: Document) => void;
   onSelect: (id: string, track: "overlays" | "texts") => void;
@@ -101,7 +102,8 @@ export function PreviewHandles({
   }, [editingId]);
   const d = draft || doc;
   const o = d.overlays.find((x) => x.id === id),
-    t = d.texts.find((x) => x.id === previewTextId);
+    t = d.texts.find((x) => x.id === (group ? id : previewTextId));
+  const canRotate = !group || !d.texts.some((text) => group.has(text.id));
 
   const typingLayout = useMemo(() => {
     if (!editing || !t || !canvas.current) return null;
@@ -186,6 +188,13 @@ export function PreviewHandles({
       height,
     };
   }
+  function movePreviewGroup(next: Document, anchor: { id: string; x: number; y: number }, to: { x: number; y: number }) {
+    for (const layer of [...next.texts, ...next.overlays]) {
+      if (layer.id === anchor.id || !group?.has(layer.id)) continue;
+      layer.x = clamp(layer.x + to.x - anchor.x, 0, 1);
+      layer.y = clamp(layer.y + to.y - anchor.y, 0, 1);
+    }
+  }
   function begin(
     e: PointerEvent<HTMLButtonElement>,
     handle: string,
@@ -226,6 +235,7 @@ export function PreviewHandles({
     if (!g || !bounds.width || !bounds.height) return;
     if (
       o &&
+      canRotate &&
       !g.textId &&
       g.mode === "resize" &&
       /^(nw|ne|sw|se)$/.test(g.handle) &&
@@ -270,7 +280,7 @@ export function PreviewHandles({
       const text = g.base.texts.find((item) => item.id === g.textId);
       if (!text) return;
       const position = snapPosition(text);
-      const moveCaptions = !onlySelectedText && isCaptionLayer(text);
+      const moveCaptions = !group && !onlySelectedText && isCaptionLayer(text);
       const next = {
         ...g.base,
         texts: g.base.texts.map((item) =>
@@ -282,6 +292,11 @@ export function PreviewHandles({
           ? { ...g.base.captionStyle, ...position }
           : g.base.captionStyle,
       };
+      if (group?.has(text.id)) {
+        next.texts = next.texts.map((layer) => group.has(layer.id) ? { ...layer } : layer);
+        next.overlays = next.overlays.map((layer) => group.has(layer.id) ? { ...layer } : layer);
+        movePreviewGroup(next, text, position);
+      }
       g.next = next;
       setDraft(next);
       onPreview(next);
@@ -410,6 +425,29 @@ export function PreviewHandles({
           0.3,
         );
     }
+    if (group?.has(layer.id)) {
+      movePreviewGroup(next, original, layer);
+      if (g.handle !== "move") {
+        const priorBounds = geometry(original);
+        const nextBounds = geometry(layer);
+        const widthScale = nextBounds.width / priorBounds.width;
+        const heightScale = nextBounds.height / priorBounds.height;
+        const rotation = "width" in layer && "width" in original
+          ? (layer.rotation ?? 0) - (original.rotation ?? 0) : 0;
+        for (const overlay of next.overlays.filter((item) => item.id !== layer.id && group.has(item.id))) {
+          const height = geometry(overlay).height / bounds.height;
+          overlay.width = clamp(overlay.width * widthScale, 0.1, 1);
+          overlay.height = clamp(height * heightScale, 0.03, 1);
+          if (rotation) overlay.rotation = normalizedDegrees((overlay.rotation ?? 0) + rotation);
+        }
+        for (const text of next.texts.filter((item) => item.id !== layer.id && group.has(item.id))) {
+          const box = geometry(text);
+          text.boxWidth = clamp(box.width * widthScale / bounds.width, 0.03, 1);
+          text.boxHeight = clamp(box.height * heightScale / bounds.height, 0.03, 1);
+          if (g.handle.length === 2) text.size = clamp(text.size * Math.max(widthScale, heightScale), 0.01, 0.3);
+        }
+      }
+    }
     g.next = next;
     setDraft(next);
     onPreview(next);
@@ -451,7 +489,7 @@ export function PreviewHandles({
   }, [finish]);
   function editText(textId: string) {
     const text = d.texts.find((x) => x.id === textId);
-    if (text) {
+    if (text && !group) {
       setPreviewTextId(textId);
       onSelect(textId, "texts");
       liveEdit.current = { id: textId, value: text.text };
@@ -595,9 +633,7 @@ export function PreviewHandles({
               onLostPointerCapture={() => {
                 if (drag.current) finish(true);
               }}
-            >
-              <Move size={14} aria-hidden="true" />
-            </button>
+            />
           )}
           {editing?.id === previewTextId ? (
             <textarea
@@ -701,23 +737,18 @@ export function PreviewHandles({
               }}
               onKeyDown={(event) => {
                 if (
-                  !o ||
+                  !o || !canRotate ||
                   handle.length !== 2 ||
                   !["ArrowLeft", "ArrowRight", "Home"].includes(event.key)
                 )
                   return;
                 event.preventDefault();
                 event.stopPropagation();
-                const next = structuredClone(doc),
-                  overlay = next.overlays.find((x) => x.id === o.id)!;
-                overlay.rotation =
-                  event.key === "Home"
-                    ? 0
-                    : normalizedDegrees(
-                        (overlay.rotation ?? 0) +
-                          (event.key === "ArrowLeft" ? -1 : 1) *
-                            (event.shiftKey ? 15 : 5),
-                      );
+                const next = structuredClone(doc);
+                for (const overlay of next.overlays.filter((item) => group ? group.has(item.id) : item.id === o.id))
+                  overlay.rotation = event.key === "Home" ? 0 : normalizedDegrees(
+                    (overlay.rotation ?? 0) + (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 15 : 5),
+                  );
                 onChange(next);
               }}
             />

@@ -4419,6 +4419,7 @@ test("GIFs animate after a library drop and media overlays snap to the canvas ce
   await page.locator(".source-card").filter({ hasText: "animated.gif" })
     .dragTo(row, { targetPosition: { x: 114, y: 30 } });
   await expect(overlays).toHaveCount(1);
+  await expect(overlays.first().locator(".frame-samples span")).toHaveCSS("background-image", /data:image\/png/);
 
   const canvas = page.getByLabel("Video preview", { exact: true });
   const playhead = page.getByLabel("Timeline playhead", { exact: true });
@@ -4676,6 +4677,64 @@ test("timeline box selection and Select All highlight mixed tracks safely", asyn
   await page.locator(".timeline-clip").first().click();
   await expect(page.locator(".sequence-item.selected")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Crop", exact: true })).toBeEnabled();
+  await page.locator(".audio-row .sequence-item").first().click({ modifiers: ["Control"] });
+  await expect(page.locator(".sequence-item.selected")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Crop", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.locator(".sequence-item")).toHaveCount(3);
+});
+
+test("three selected clips share inspector controls, duplicate and delete in one undo step", async ({ page }) => {
+  await authenticated(page);
+  let saved: any;
+  await page.route("**/api/projects", (route) => {
+    if (route.request().method() === "POST") saved = route.request().postDataJSON().document;
+    return route.fulfill({ json: route.request().method() === "GET" ? { projects: [] } : { ok: true } });
+  });
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await sendUploadWithoutAutomaticEdits(page);
+  const playhead = page.getByLabel("Timeline playhead");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  for (const time of ["0.8", "1.6", "2.4"]) {
+    await playhead.fill(time);
+    await button("Split").click();
+  }
+  const clips = page.locator(".main-row .timeline-clip");
+  await expect(clips).toHaveCount(4);
+  await clips.first().click();
+  await clips.nth(2).click({ modifiers: ["Shift"] });
+  await expect(page.locator(".main-row .timeline-clip.selected")).toHaveCount(3);
+  await expect(button("Crop")).toBeEnabled();
+  await expect(button("Overlay")).toBeEnabled();
+  await expect(button("Split")).toBeDisabled();
+  await button("Fit timeline to view").click();
+  const first = (await clips.first().boundingBox())!;
+  const last = (await clips.last().boundingBox())!;
+  const ids = await clips.evaluateAll((items) => items.map((item) => item.getAttribute("data-timeline-item")));
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width * 0.85, last.y + last.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(() => clips.evaluateAll((items) => items.map((item) => item.getAttribute("data-timeline-item"))))
+    .toEqual([ids[3], ...ids.slice(0, 3)]);
+  await button("Undo").click();
+  await button("Filter").click();
+  await button("Warm").click();
+  await expect.poll(() => saved?.segments?.map((clip: any) => clip.appearance.filter))
+    .toEqual(["Warm", "Warm", "Warm", "Clear"]);
+  await button("Duplicate").click();
+  await expect(clips).toHaveCount(7);
+  await button("Undo").click();
+  await expect(clips).toHaveCount(4);
+  await button("Delete").click();
+  await expect(clips).toHaveCount(1);
+  await button("Undo").click();
+  await expect(clips).toHaveCount(4);
+  await clips.first().click();
+  await clips.nth(2).click({ modifiers: ["Shift"] });
+  await page.keyboard.press("Delete");
+  await expect(clips).toHaveCount(1);
 });
 
 test("audio cleanup processes selected clips together and exports only the selected changes", async ({ page }, testInfo) => {
@@ -9064,3 +9123,61 @@ for (const soundtrack of ["silent", "instrumental"] as const) {
     expect(saved.document.texts[0]).toMatchObject({id:title.id,text:title.text,start:title.start,end:title.end});
   });
 }
+
+test("Eva sends imported footage stills only after opt-in and can add a muted cutaway", async ({ page }) => {
+  await authenticated(page);
+  let saved: any;
+  await page.route("**/api/projects", (route) => {
+    if (route.request().method() === "POST") saved = route.request().postDataJSON();
+    return route.fulfill({ json: route.request().method() === "GET" ? { projects: [] } : { ok: true } });
+  });
+  const queries: any[] = [];
+  await page.route("**/api/ai/chat", (route) => {
+    const query = route.request().postDataJSON();
+    queries.push(query);
+    return route.fulfill({ json: {
+      message: query.sourcePreviews ? "Added a muted cutaway." : "Ready to compare your cutaway.",
+      generateCaptions: false,
+      referenceSequence: query.sourcePreviews ? [
+        { source: 0, start: 0, end: 1.5, speed: 1, muted: false, zoom: null },
+        { source: 0, start: 1.5, end: 2.5, speed: 1, muted: true, zoom: null },
+      ] : null,
+      operations: query.sourcePreviews ? [
+        { kind: "addText", start: 1.5, end: 2.5, text: "Record this line later." },
+      ] : [],
+    } });
+  });
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await sendUploadWithoutAutomaticEdits(page);
+  await page.getByRole("button", { name: "Open EditAI chat" }).click();
+  const picker = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add a style reference" }).click();
+  await (await picker).setFiles("outputs/fixture.mp4");
+  const optIn = page.getByRole("checkbox", { name: /^Share clip stills/ });
+  await expect(optIn).toBeVisible({ timeout: 45000 });
+  await expect(optIn).not.toBeChecked();
+
+  const send = async () => {
+    await page.getByRole("textbox", { name: "Message EditAI" })
+      .fill("Match the reference cuts and place a muted cutaway. This footage has no speech.");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+  };
+  await send();
+  await expect(page.getByText("Ready to compare your cutaway.", { exact: true })).toBeVisible();
+  expect(queries[0]).not.toHaveProperty("sourcePreviews");
+
+  await optIn.check();
+  await send();
+  await expect(page.getByText("Added a muted cutaway.", { exact: true })).toBeVisible();
+  expect(queries[1].referenceSequenceV1).toBe(true);
+  expect(queries[1].sourcePreviews).toHaveLength(1);
+  const [{ base64JPEG, frames }] = queries[1].sourcePreviews;
+  expect(Buffer.from(base64JPEG, "base64").subarray(0, 2)).toEqual(Buffer.from([255, 216]));
+  expect(frames).toHaveLength(2);
+  expect(frames.every((frame: any) => frame.source === 0)).toBe(true);
+  expect(frames[1].timeSeconds).toBeGreaterThan(frames[0].timeSeconds);
+  await expect.poll(() => saved?.document?.segments?.map((segment: any) => segment.volume))
+    .toEqual([1, 0]);
+  expect(saved.document.texts.find((layer: any) => layer.text === "Record this line later.")?.start).toBe(1.5);
+});

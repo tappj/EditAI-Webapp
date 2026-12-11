@@ -1,7 +1,8 @@
+import { assembleReference } from "../../lib/editor/reference-sequence.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { referenceTextMode, isReferenceSpeechWord } from "../../lib/editor/reference-intent.ts";
-import { temporalEvidence, audioEvidence } from "../../lib/editor/reference-metrics.ts";
+import { temporalEvidence, audioEvidence, referenceShotSamples } from "../../lib/editor/reference-metrics.ts";
 import { newDocument, newSegment, captions, applyOperations, applyCaptionStyleCycle, textTiming } from "../../lib/editor/model.ts";
 import { validateChatRequest, validateChatReply, instructionsForChat, chatOperationKinds, chatSchemaFor, modelReferenceData } from "../../lib/ai/chat.mjs";
 
@@ -335,4 +336,99 @@ test("reference clarification offers choices before making timeline changes", ()
   assert.equal(validateChatReply(reply, context).message, reply.message);
   assert.throws(() => validateChatReply({ ...reply, message: "Which edit should I match?" }, context), /2–3 choices/);
   assert.throws(() => validateChatReply({ ...reply, generateCaptions: true }, context), /wait for the clarification/);
+});
+
+test("reference shot matching accepts bounded source stills and can insert muted primary B-roll", () => {
+  const doc = fixture();
+  const request = {
+    mode: "chat",
+    prompt: "Match the screen cutaway and keep it silent.",
+    messages: [],
+    document: { segments: doc.segments.map((s) => ({ ...s, source: s.sourceIndex })) },
+    sources: [{ name: "speech.mp4", isAudioOnly: false }],
+    sourceDurations: [10],
+    mutedPrimaryClipV1: true,
+    reference: {
+      kind: "video",
+      name: "reference.mp4",
+      duration: 3,
+      frames: [
+        { base64JPEG: "/9j/", timeSeconds: 0 },
+        { base64JPEG: "/9j/", timeSeconds: 2 },
+      ],
+    },
+    sourcePreviews: [{
+      base64JPEG: "/9j/",
+      frames: [{ source: 0, timeSeconds: 2 }],
+    }],
+  };
+  assert.equal(validateChatRequest(request), request);
+  assert.match(instructionsForChat(request), /Set media.isMuted:true on addClip/);
+  assert.match(instructionsForChat(request), /compute cumulative output time after all edits/);
+  for (const frame of [{ source: -1, timeSeconds: 2 }, { source: 0, timeSeconds: 10 }]) {
+    assert.throws(() => validateChatRequest({
+      ...request, sourcePreviews: [{ ...request.sourcePreviews[0], frames: [frame] }],
+    }), /Invalid source previews/);
+  }
+  const edited = applyOperations(doc, [{
+    kind: "addClip", start: 2, end: 4, value: 1, media: { source: 0, isMuted: true },
+  }]);
+  assert.equal(edited.segments[0].volume, 1);
+  assert.equal(edited.segments[1].volume, 0);
+  assert.equal(edited.segments[1].end - edited.segments[1].start, 2);
+});
+
+test("one-pass reference cuts keep source identities, mute cutaways, and preserve separate voiceover cues", () => {
+  const doc = fixture();
+  doc.texts = [];
+  const request = {
+    mode: "chat",
+    prompt: "Cut these like the example and fill the gaps for voiceover.",
+    messages: [],
+    document: { ...doc, segments: doc.segments.map((clip) => ({ ...clip, source: clip.sourceIndex })) },
+    sources: [{ name: "speech.mp4", isAudioOnly: false }],
+    sourceDurations: [10],
+    referenceSequenceV1: true,
+    supportedOperations: chatOperationKinds,
+    reference: {
+      kind: "video", name: "reference.mp4", duration: 3,
+      frames: [{ base64JPEG: "/9j/", timeSeconds: 0 }, { base64JPEG: "/9j/", timeSeconds: 2 }],
+    },
+  };
+  const transcript = [{ start: 0.1, end: 0.8, text: "Introduction" }];
+  assert.doesNotThrow(() => validateChatRequest({ ...request, referenceTranscript: transcript }));
+  assert.throws(() => validateChatRequest({
+    ...request, referenceTranscript: [{ ...transcript[0], end: 4 }],
+  }), /Invalid reference transcript/);
+  assert.equal(referenceTextMode(request.prompt, true, false, true), undefined);
+  assert.equal(referenceTextMode("Edit these silent clips and add captions for the voiceover", false, false, true), undefined);
+  assert.equal(referenceTextMode("Edit my clips in this style", false, false, true), undefined);
+  assert.equal(referenceTextMode("Add captions in this style", false, false, true), "template");
+  const row = { source: 0, start: 1.8, end: 3.3, speed: 1, muted: false, zoom: 1.15 };
+  const sequence = [row, { source: 0, start: 4.8, end: 6.3, speed: 1, muted: true, zoom: null }];
+  const reply = validateChatReply({
+    message: "Applied the cut",
+    generateCaptions: true,
+    captionFormat: "boxed",
+    referenceSequence: sequence,
+    operations: [{ kind: "addText", text: "[Record this line]", start: 1.5, end: 3 }],
+  }, request);
+  const assembled = assembleReference(doc, reply.referenceSequence);
+  const edited = applyOperations(captions(assembled, "boxed"), reply.operations);
+  assert.deepEqual(edited.words.map((word) => word.id), doc.words.map((word) => word.id));
+  assert.deepEqual(edited.segments.map((clip) => clip.volume), [1, 0]);
+  assert.equal(edited.segments[0].appearance.cameraZoom?.scale, 1.15);
+  assert.deepEqual(edited.texts.map((layer) => layer.text), ["A phrase", "[Record this line]"]);
+  assert.throws(() => validateChatReply({ ...reply, referenceSequence: [{ ...row, end: 11 }] }, request), /referenceSequence/);
+  assert.throws(() => validateChatReply({
+    ...reply, operations: [{ kind: "delete", target: doc.segments[0].id }],
+  }, request), /referenceSequence/);
+  assert.throws(() => assembleReference(captions(doc), sequence), /invalid footage sequence/);
+});
+
+test("reference overview uses mid-shot samples across short and long takes", () => {
+  const samples = Array.from({ length: 201 }, (_, i) => ({
+    time: i / 5, change: [25, 31, 36, 125, 143, 154].includes(i) ? 0.23 : 0.025,
+  }));
+  assert.deepEqual(referenceShotSamples(samples, 40).map((time) => Number(time.toFixed(2))), [2.5, 5.6, 6.7, 16.1, 26.8, 29.7, 35.4]);
 });

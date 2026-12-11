@@ -3128,16 +3128,14 @@ html.preview-rotating * {
   left: 50%;
   top: -32px;
   transform: translateX(-50%);
-  display: grid;
-  place-items: center;
   width: 26px;
   height: 26px;
-  border: 1px solid var(--control);
-  border-radius: 7px;
-  background: var(--panel, white);
-  color: var(--control);
+  padding: 0;
+  border: 0;
+  background: transparent;
   cursor: move;
   touch-action: none;
+  pointer-events: auto;
 }
 
 .eva-choices {

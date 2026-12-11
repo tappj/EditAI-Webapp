@@ -51,6 +51,7 @@ export type Appearance = MotionSettings & {
   adjustments?: Record<string, number>;
 };
 export type Segment = AudioFades & {
+  omitSpeechCaptions?: boolean;
   audioCleanup?: boolean;
   audioCleanupVersion?: number;
   id: string;
@@ -498,30 +499,110 @@ export function textTiming(d: Document, t: TextLayer) {
   }
   return { start: -1, end: -1 };
 }
+const fittedDocuments = new WeakSet<Document>();
+
+// Existing free layers use the picture under their start as their sync point.
+// Caption word anchors already travel with the source clip.
+export function fitTimelineLayers(d: Document, before?: Document) {
+  const end = duration(d);
+  const movedAudio = new Set<string>();
+  if (before && !fittedDocuments.has(d) &&
+      (d.segments.length !== before.segments.length || d.segments.some((clip, index) => {
+        const prior = before.segments[index];
+        return !prior || prior.id !== clip.id || prior.start !== clip.start ||
+          prior.end !== clip.end || prior.speed !== clip.speed;
+      }))) {
+    let offset = 0;
+    const positions = d.segments.map((clip) => {
+      const start = offset;
+      offset += segmentDuration(clip);
+      return { clip, start };
+    });
+    const byId = new Map(positions.map((entry) => [entry.clip.id, entry]));
+    const existing = new Set(before.segments.map((clip) => clip.id));
+    for (const track of ["texts", "overlays", "audio"] as const) {
+      const priorLayers = new Map(before[track].map((layer) => [layer.id, layer]));
+      for (const layer of d[track]) {
+        const prior = priorLayers.get(layer.id);
+        if (!prior || ("anchor" in layer && layer.anchor) ||
+            prior.start !== layer.start || prior.end !== layer.end) continue;
+        const anchor = atTime(before, prior.start);
+        if (!anchor) continue;
+        const original = anchor.segment;
+        const retained = byId.get(original.id);
+        const contains = (clip: Segment) =>
+          anchor.sourceTime >= clip.start - 0.00001 && anchor.sourceTime < clip.end;
+        const splitPiece = positions.find(({ clip }) => !existing.has(clip.id) &&
+          clip.sourceIndex === original.sourceIndex && clip.start >= original.start &&
+          clip.end <= original.end && contains(clip));
+        const target = retained && contains(retained.clip) ? retained : splitPiece ?? retained;
+        const following = before.segments.slice(anchor.index + 1).find(({ id }) => byId.has(id));
+        const start = target
+          ? target.start + Math.max(0, Math.min(target.clip.end, anchor.sourceTime) - target.clip.start) / target.clip.speed
+          : following ? byId.get(following.id)!.start : Math.min(prior.start, end);
+        const delta = start - prior.start;
+        if (Math.abs(delta) < 0.000001) continue;
+        layer.start = start;
+        layer.end += delta;
+        if (track === "audio") movedAudio.add(layer.id);
+      }
+    }
+  }
+
+  d.texts = d.texts.filter((text) => {
+    const timing = textTiming(d, text);
+    return timing.start >= 0 && timing.start < end - 0.01 && timing.end > timing.start;
+  });
+  for (const text of d.texts) if (!text.anchor) text.end = Math.min(text.end, end);
+  d.overlays = d.overlays.filter((layer) => layer.start < end - 0.01);
+  d.audio = d.audio.filter((layer) => layer.start < end - 0.01);
+  for (const layer of [...d.overlays, ...d.audio]) layer.end = Math.min(layer.end, end);
+  if (movedAudio.size) {
+    const occupied = d.audio.filter((clip) => !movedAudio.has(clip.id));
+    for (const clip of d.audio.filter((item) => movedAudio.has(item.id))) {
+      const available = (lane: number) => !occupied.some((other) =>
+        other.lane === lane && other.start < clip.end && clip.start < other.end);
+      if (!available(clip.lane)) {
+        const lane = Array.from({ length: LANE_LIMITS.audio }, (_, i) => i).find(available);
+        if (lane === undefined) throw Error("All audio tracks are occupied at the new clip positions.");
+        clip.lane = lane;
+      }
+      occupied.push(clip);
+    }
+  }
+  validate(d);
+  if (before) fittedDocuments.add(d);
+  return d;
+}
+
+export function captionWordsForSegment(d: Document, segment: Segment) {
+  if (segment.omitSpeechCaptions && segment.volume === 0) return [];
+  return d.words.flatMap((word) => {
+    if (word.clip !== segment.sourceIndex || isNonSpeechMarker(word.text))
+      return [];
+    const measured = d.wordAudioBounds?.[word.id];
+    const onset = measured?.leadingSpeech
+      ? Math.max(word.start, measured.start)
+      : word.start;
+    const offset = measured?.trailingSpeech ? Math.min(word.end, measured.end) : word.end;
+    const middle = (onset + offset) / 2;
+    // A clipped timestamp tail on the wrong side of a join must not emit
+    // another caption. Keep a word on the segment containing its center.
+    if (offset <= onset || middle < segment.start || middle >= segment.end)
+      return [];
+    const start = Math.max(segment.start, onset);
+    const end = Math.min(segment.end, offset);
+    if (end - start + 1e-6 < (offset - onset) / 2) return [];
+    return [{ ...word, start, end }];
+  });
+}
 export function captions(d: Document, format = d.captionFormat) {
   const out = structuredClone(d);
   out.texts = out.texts.filter((t) => t.kind !== "caption" && !t.anchor);
   out.captionFormat = format;
   let cursor = 0;
   for (const [index, s] of out.segments.entries()) {
-    const words = out.words.flatMap((word) => {
-      if (word.clip !== s.sourceIndex || isNonSpeechMarker(word.text))
-        return [];
-      const measured = out.wordAudioBounds?.[word.id];
-      const onset = measured?.leadingSpeech
-        ? Math.max(word.start, measured.start)
-        : word.start;
-      const offset = measured?.trailingSpeech ? Math.min(word.end, measured.end) : word.end;
-      const middle = (onset + offset) / 2;
-      // A clipped timestamp tail on the wrong side of a join must not emit
-      // another caption. Keep a word on the segment containing its center.
-      if (offset <= onset || middle < s.start || middle >= s.end)
-        return [];
-      const start = Math.max(s.start, onset);
-      const end = Math.min(s.end, offset);
-      if (end - start + 1e-6 < (offset - onset) / 2) return [];
-      return [{ ...word, start, end }];
-    });
+    const words = captionWordsForSegment(out, s);
     let group: Word[] = [];
     const next = out.segments[index + 1];
     const emit = () => {
@@ -662,7 +743,7 @@ function isDisposableConnector(word: Word, following: Word[]): boolean {
 
 export function applyCuts(
   d: Document,
-  cuts: { clip: number; start: number; end: number }[],
+  cuts: { clip: number; start: number; end: number; segmentId?: string }[],
   finalize?: (ranges: CutRange[], segment: Segment) => CutRange[],
 ) {
   const out = structuredClone(d),
@@ -670,7 +751,12 @@ export function applyCuts(
   out.texts = texts.filter((t) => !t.anchor);
   out.segments = out.segments.flatMap((s) => {
     let keep = [{ start: s.start, end: s.end }];
-    for (const c of cuts.filter((c) => c.clip === s.sourceIndex)) {
+    const matching = cuts.filter((c) => c.clip === s.sourceIndex && (!c.segmentId || c.segmentId === s.id));
+    if (!matching.length && !finalize) {
+      out.texts.push(...texts.filter((text) => text.anchor?.segmentId === s.id));
+      return [s];
+    }
+    for (const c of matching) {
       if (
         !Number.isFinite(c.start) ||
         !Number.isFinite(c.end) ||
@@ -705,7 +791,7 @@ export function applyCuts(
       return piece;
     });
   });
-  return validate(out);
+  return fitTimelineLayers(out, d);
 }
 // Automatic edits use the union of all proposed removals. Sequential slicing
 // used to strand frame-sized, wordless islands between two acoustic cuts.
@@ -1164,45 +1250,47 @@ export function duplicate(d: Document, id: string) {
       id: crypto.randomUUID(),
       anchor: { ...t.anchor!, segmentId: copy.id },
     });
-  return validate(out);
+  return fitTimelineLayers(out, d);
 }
 // Match EditorDocument.makeOverlay: move the selected source range above the anchor track.
 export function makeOverlay(d: Document, id: string, time: number) {
-  const out = structuredClone(d),
-    clip = out.segments.find((s) => s.id === id);
-  if (!clip || out.segments.length < 2 || !Number.isFinite(time))
+  return makeOverlays(d, [id], time);
+}
+export function makeOverlays(d: Document, ids: string[], time: number) {
+  const out = structuredClone(d);
+  const selected = new Set(ids);
+  const clips = out.segments.filter((clip) => selected.has(clip.id));
+  if (!clips.length || clips.length !== selected.size || clips.length >= out.segments.length || !Number.isFinite(time))
     throw Error(
       "Keep another clip on the main track before making an overlay.",
     );
-  const source = out.sources[clip.sourceIndex];
-  if (!source.libraryRole) source.primaryFootage = true;
-  out.segments = out.segments.filter((s) => s.id !== id);
-  out.texts = out.texts.filter((t) => t.anchor?.segmentId !== id);
-  const len = duration(out),
-    start = Math.max(0, Math.min(time, len - segmentDuration(clip)));
-  out.overlays = out.overlays.filter((o) => o.start < len - 0.01);
-  out.audio = out.audio.filter((a) => a.start < len - 0.01);
-  for (const layer of [...out.overlays, ...out.audio])
-    layer.end = Math.min(layer.end, len);
-  out.overlays.push({
-    id: clip.id,
-    sourceIndex: clip.sourceIndex,
-    audioCleanup: clip.audioCleanup,
-    audioCleanupVersion: clip.audioCleanupVersion,
-    sourceStart: clip.start,
-    start,
-    end: Math.min(len, start + segmentDuration(clip)),
-    speed: clip.speed,
-    volume: clip.volume,
-    fadeIn: clip.fadeIn,
-    fadeOut: clip.fadeOut,
-    appearance: structuredClone(clip.appearance),
-    x: 0.5,
-    y: 0.5,
-    width: 0.5,
-    opacity: 1,
-  });
-  return validate(out);
+  out.segments = out.segments.filter((s) => !selected.has(s.id));
+  out.texts = out.texts.filter((t) => !t.anchor || !selected.has(t.anchor.segmentId));
+  const len = duration(out);
+  for (const clip of clips) {
+    const source = out.sources[clip.sourceIndex];
+    if (!source.libraryRole) source.primaryFootage = true;
+    const start = Math.max(0, Math.min(time, len - segmentDuration(clip)));
+    out.overlays.push({
+      id: clip.id,
+      sourceIndex: clip.sourceIndex,
+      audioCleanup: clip.audioCleanup,
+      audioCleanupVersion: clip.audioCleanupVersion,
+      sourceStart: clip.start,
+      start,
+      end: Math.min(len, start + segmentDuration(clip)),
+      speed: clip.speed,
+      volume: clip.volume,
+      fadeIn: clip.fadeIn,
+      fadeOut: clip.fadeOut,
+      appearance: structuredClone(clip.appearance),
+      x: 0.5,
+      y: 0.5,
+      width: 0.5,
+      opacity: 1,
+    });
+  }
+  return fitTimelineLayers(out, d);
 }
 export function planCuts(d: Document, plan: unknown) {
   const cuts = (plan as { cuts?: unknown } | null)?.cuts;
@@ -1577,7 +1665,11 @@ export function applyOperations(
         const at = op.value ?? out.segments.length;
         if (!Number.isInteger(at) || at < 0 || at > out.segments.length)
           throw Error("Invalid clip position.");
-        out.segments.splice(at, 0, { ...newSegment(index, end), start });
+        out.segments.splice(at, 0, {
+          ...newSegment(index, end),
+          start,
+          volume: op.media?.isMuted ? 0 : 1,
+        });
       } else {
         const time = op.media?.time;
         if (!Number.isFinite(time) || time < 0)
@@ -1941,5 +2033,5 @@ export function applyOperations(
     }
     if (overlay && overlayTarget) overlay.appearance = overlayTarget.appearance;
   }
-  return validate(out);
+  return fitTimelineLayers(out, d);
 }

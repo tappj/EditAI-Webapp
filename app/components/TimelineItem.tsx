@@ -3,7 +3,8 @@ import { t as uiText } from "@/lib/editor/i18n";
 import type { PointerEvent } from "react";
 import { audioSourceIndex, type Document } from "@/lib/editor/model";
 import { effectiveFades } from "@/lib/editor/motion";
-import { gestureEdit, type Track } from "@/lib/editor/timeline";
+import { type Track } from "@/lib/editor/timeline";
+import { isGif } from "@/lib/editor/gif";
 import { ClipFrames } from "./ClipFrames";
 import { SourceWaveform } from "./SourceWaveform";
 const TRACK_HEADER = 112;
@@ -16,13 +17,12 @@ export function TimelineItem({
   start,
   end,
   doc,
-  baseDoc,
   urls,
   pixels,
   selected,
   highlighted,
   dragged,
-  editable,
+  nudge,
   onBegin,
   onMove,
   onFinish,
@@ -37,13 +37,12 @@ export function TimelineItem({
   start: number;
   end: number;
   doc: Document;
-  baseDoc: Document;
   urls: Record<string, string>;
   pixels: number;
   selected: string;
   highlighted: boolean;
   dragged: boolean;
-  editable: boolean;
+  nudge: (delta: number, mode?: "start" | "end" | "move") => Document;
   onBegin: (
     e: PointerEvent<HTMLElement>,
     track: Track,
@@ -79,18 +78,10 @@ export function TimelineItem({
           e.preventDefault();
           onSelect(track, id, e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : undefined);
         }
-        if (editable && e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
+        if (e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
           e.preventDefault();
           try {
-            onChange(
-              gestureEdit(
-                baseDoc,
-                track,
-                id,
-                "move",
-                e.key === "ArrowLeft" ? -0.1 : 0.1,
-              ),
-            );
+            onChange(nudge(e.key === "ArrowLeft" ? -0.1 : 0.1));
           } catch (error) {
             onError(error);
           }
@@ -117,6 +108,7 @@ export function TimelineItem({
                   : s.end
               }
               image={source.kind === "image"}
+              frozenGif={isGif(source.mime, source.name)}
             />
           );
         })()}
@@ -181,15 +173,7 @@ export function TimelineItem({
               e.preventDefault();
               e.stopPropagation();
               try {
-                onChange(
-                  gestureEdit(
-                    baseDoc,
-                    track,
-                    id,
-                    edge,
-                    e.key === "ArrowLeft" ? -0.1 : 0.1,
-                  ),
-                );
+                onChange(nudge(e.key === "ArrowLeft" ? -0.1 : 0.1, edge));
               } catch (error) {
                 onError(error);
               }

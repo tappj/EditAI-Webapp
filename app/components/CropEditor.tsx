@@ -19,6 +19,7 @@ export function CropEditor({
   id,
   onPreview,
   onApply,
+  group,
   onCancel,
 }: {
   canvas: RefObject<HTMLCanvasElement | null>;
@@ -27,6 +28,7 @@ export function CropEditor({
   id: string;
   onPreview: (d: Document) => void;
   onApply: (d: Document) => void;
+  group?: { track: string; id: string }[];
   onCancel: () => void;
 }) {
   const item = doc[track].find((x) => x.id === id)!;
@@ -233,9 +235,13 @@ export function CropEditor({
           className="button"
           onClick={() => {
             const next = structuredClone(doc);
-            const target = next[track].find((x) => x.id === id)!;
-            target.appearance ??= appearance();
-            target.appearance.crop = sourceCrop(crop, target.appearance);
+            for (const entry of group ?? [{ track, id }]) {
+              if (entry.track !== "segments" && entry.track !== "overlays") continue;
+              const target = next[entry.track].find((x) => x.id === entry.id);
+              if (!target) continue;
+              target.appearance ??= appearance();
+              target.appearance.crop = sourceCrop(crop, target.appearance);
+            }
             onApply(next);
           }}
         >

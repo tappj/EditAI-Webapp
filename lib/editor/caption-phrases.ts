@@ -1,5 +1,5 @@
 import type { Document, TextLayer } from "./model.ts";
-import { segmentDuration } from "./model.ts";
+import { captionWordsForSegment, segmentDuration } from "./model.ts";
 export type CaptionPhrase = {
   firstWord: string;
   lastWord: string;
@@ -20,18 +20,13 @@ export function referenceCaptionPhrases(
 ): Document {
   if (!phrases?.length || phrases.length > 120) return d;
   try {
-    const lookup = new Map(d.words.map((w, i) => [w.id, i]));
+    const knownIds = new Set(d.words.map((w) => w.id));
     let cursor = 0;
     const parts = d.segments.map((segment) => {
       const part = {
         segment,
         cursor,
-        words: d.words.filter(
-          (w) =>
-            w.clip === segment.sourceIndex &&
-            w.start < segment.end &&
-            w.end > segment.start,
-        ),
+        words: captionWordsForSegment(d, segment),
       };
       cursor += segmentDuration(segment);
       return part;
@@ -44,7 +39,7 @@ export function referenceCaptionPhrases(
     const retained = parts.flatMap((p) => p.words);
     let wordCursor = 0;
     const anchored = phrases.map((phrase) => {
-      if (!lookup.has(phrase.firstWord) || !lookup.has(phrase.lastWord))
+      if (!knownIds.has(phrase.firstWord) || !knownIds.has(phrase.lastWord))
         throw Error("Unknown source word");
       const target = tokens(phrase.text),
         first = wordCursor;
@@ -54,40 +49,20 @@ export function referenceCaptionPhrases(
         source.push(...tokens(retained[wordCursor++].text));
       if (JSON.stringify(source) !== JSON.stringify(target))
         throw Error("Caption wording changed");
-      return {
-        ...phrase,
-        firstWord: retained[first].id,
-        lastWord: retained[wordCursor - 1].id,
-      };
+      return { text: phrase.text, words: retained.slice(first, wordCursor) };
     });
     if (wordCursor !== retained.length) return d;
     const base = d.texts.find((t) => t.kind === "caption" || t.anchor);
     if (!base) return d;
     const seen: string[] = [],
       captions: TextLayer[] = [];
-    for (const phrase of anchored) {
-      const a = lookup.get(phrase.firstWord),
-        b = lookup.get(phrase.lastWord);
-      if (
-        a == null ||
-        b == null ||
-        b < a ||
-        b - a > 18 ||
-        typeof phrase.text !== "string" ||
-        phrase.text.length > 240
-      )
+    for (const { text, words } of anchored) {
+      if (words.length > 19 || text.length > 240)
         throw Error("Invalid caption range");
-      const words = d.words.slice(a, b + 1);
-      if (
-        JSON.stringify(tokens(phrase.text)) !==
-        JSON.stringify(tokens(words.map((w) => w.text).join(" ")))
-      )
-        throw Error("Caption wording changed");
       const part = parts.find((p) =>
         words.every((w) => p.words.some((kept) => kept.id === w.id)),
       );
-      if (!part || words.some((w) => w.clip !== part.segment.sourceIndex))
-        throw Error("Caption crosses an edit");
+      if (!part) throw Error("Caption crosses an edit");
       const start = Math.max(part.segment.start, words[0].start - 0.02),
         end = Math.min(part.segment.end, words.at(-1)!.end + 0.06);
       if (end <= start) throw Error("Empty caption");
@@ -95,7 +70,7 @@ export function referenceCaptionPhrases(
       captions.push({
         ...base,
         id: crypto.randomUUID(),
-        text: phrase.text,
+        text,
         kind: "caption",
         start: part.cursor + (start - part.segment.start) / part.segment.speed,
         end: part.cursor + (end - part.segment.start) / part.segment.speed,

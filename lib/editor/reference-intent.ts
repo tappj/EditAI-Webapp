@@ -1,7 +1,10 @@
 /** Plain user intent; the hosted AI service applies its private editing guidance. */
 export const defaultReferenceRequest = "Use this style reference.";
 
+const voiceoverContext = /\b(?:voice[ -]?over|record (?:it |them )?later|unrecorded)\b/i;
 export function isTextTemplateRequest(prompt: string) {
+  if ((voiceoverContext.test(prompt) || /\bb[ -]?roll\b/i.test(prompt)) &&
+      !/\btemplates?\b/i.test(prompt)) return false;
   return /\b(?:templates?|placeholders?|fill (?:in )?the (?:gaps|blanks)|(?:leave|use|add|keep) (?:some )?fillers?)\b/i.test(
     prompt,
   );
@@ -28,9 +31,12 @@ export function explicitlyNoSpeech(prompt: string) {
   return /\b(?:no (?:spoken )?(?:audio|speech|dialogue|voiceover|talking)|music[- ]only|only music|instrumental only|silent footage)\b/i.test(prompt);
 }
 
-export function referenceTextMode(prompt: string, hasSpeech: boolean, hasText: boolean) {
+export function referenceTextMode(prompt: string, hasSpeech: boolean, hasText: boolean, visualAssembly = false) {
   if (isTextTemplateRequest(prompt)) return "template";
   if (hasText && requestsExistingTextStyle(prompt)) return "restyle";
+  if (visualAssembly && (voiceoverContext.test(prompt) ||
+      !/\b(?:captions?|subtitles?|text|titles?|headings?|typography|fonts?)\b/i.test(prompt)))
+    return undefined;
   if (!hasSpeech && requestsReferenceText(prompt)) return hasText ? "restyle" : "template";
   return undefined;
 }

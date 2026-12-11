@@ -98,3 +98,20 @@ export function audioEvidence(pcm: Float32Array, sampleRate: number) {
       levels.filter((v) => v < threshold).length / Math.max(1, levels.length),
   };
 }
+
+export function referenceShotSamples(samples: TemporalSample[], duration: number) {
+  const cuts = samples.filter(({ time, change }, i) =>
+    time > 0.35 && time < duration - 0.35 && change >= 0.105 &&
+    change > (samples[i - 1]?.change ?? 0) &&
+    change >= (samples[i + 1]?.change ?? 0),
+  );
+  const boundaries = [0];
+  for (const cut of cuts) {
+    if (cut.time - boundaries.at(-1)! >= 0.46) boundaries.push(cut.time);
+  }
+  if (boundaries.length < 4) return [];
+  const shots = boundaries.map((start, i) => (start + (boundaries[i + 1] ?? duration)) / 2);
+  return shots.length <= 18 ? shots : Array.from({ length: 18 }, (_, i) =>
+    shots[Math.round(i * (shots.length - 1) / 17)],
+  );
+}

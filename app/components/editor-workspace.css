@@ -2323,6 +2323,13 @@
   height: 94px;
   aspect-ratio: 1 !important;
 }
+.is-editor .studio-library-audio .source-grid {
+  grid-template-columns: repeat(3, minmax(0, 116px));
+}
+.is-editor .studio-library-audio .source-preview.audio {
+  width: 100%;
+  height: auto;
+}
 .is-editor .source-card > strong {
   display: block;
   width: 100%;

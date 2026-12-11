@@ -164,8 +164,9 @@ export function EditorSourceLibrary({
         source.name.toLowerCase().includes(query.toLowerCase())
       );
     });
+  if (mode === "audio") sources.reverse();
   return (
-    <div className="media-panel studio-library">
+    <div className={`media-panel studio-library${mode === "audio" ? " studio-library-audio" : ""}`}>
       <div className="library-heading">
         <div>
           <h3>

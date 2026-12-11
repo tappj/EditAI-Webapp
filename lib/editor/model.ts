@@ -1371,8 +1371,9 @@ export function nonSpeechCuts(
   words: Word[],
   speech: { start: number; end: number }[],
   clip: number,
+  allowSpeechDetectionAlone = false,
 ) {
-  if (!words.some((w) => w.clip === clip) || !speech.length) return [];
+  if (!speech.length || (!allowSpeechDetectionAlone && !words.some((w) => w.clip === clip))) return [];
   const intervals = [
     ...words.filter((w) => w.clip === clip && !isNonSpeechMarker(w.text)),
     ...speech,

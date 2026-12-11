@@ -3523,7 +3523,7 @@ export default function App({
       const ranges = await quietPauses(audio, words, segment.sourceIndex, segment.start,
         (complete, _bounds, regions) => {
           hasSpeech = complete && Boolean(regions?.length || words.some((word) => !isNonSpeechMarker(word.text)));
-        });
+        }, true);
       if (!hasSpeech) continue;
       verifiedClips++;
       // Keep a clip with no verified speech intact, including intentional B-roll.

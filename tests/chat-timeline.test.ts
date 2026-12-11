@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyCuts, newDocument, newSegment } from "../lib/editor/model.ts";
+import { applyCuts, nonSpeechCuts, newDocument, newSegment } from "../lib/editor/model.ts";
 import { deleteTimelineSelection, gestureTimelineSelection, gestureEdit, type TimelineSelection } from "../lib/editor/timeline.ts";
 import { asksForAutomaticCut, needsCutEvidence, pauseCutScope } from "../lib/editor/chat-cut.ts";
 
@@ -11,6 +11,9 @@ test("Eva recognizes Auto Cut and scopes a dead-space-only request to timeline p
   assert.equal(pauseCutScope("Cut out the dead space and add subtitles", 4), undefined);
   assert.ok(needsCutEvidence("Can you tighten the pacing?"));
   assert.equal(needsCutEvidence("Please do not cut the dead space"), false);
+  assert.equal(nonSpeechCuts(6, [], [{ start: 1, end: 4 }], 0).length, 0);
+  assert.equal(nonSpeechCuts(6, [], [{ start: 1, end: 4 }], 0, true).length, 2);
+  assert.equal(nonSpeechCuts(6, [], [], 0, true).length, 0);
   assert.ok(asksForAutomaticCut("Can you please auto-cut this video?"));
   assert.equal(asksForAutomaticCut("Auto Cut the first three clips"), false);
 });

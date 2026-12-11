@@ -4,12 +4,14 @@ import { t as uiText } from "@/lib/editor/i18n";
 import { RotateCcw, AudioLines } from "lucide-react";
 import {
   appearance,
+  duration,
+  type Appearance,
   type Document,
   type Segment,
   type Overlay,
   type AudioLayer,
 } from "@/lib/editor/model";
-import type { Track } from "@/lib/editor/timeline";
+import type { TimelineSelection, Track } from "@/lib/editor/timeline";
 import { AppearanceEditor } from "./AppearanceEditor";
 import { MotionControls } from "./MotionControls";
 import { ClipFrames } from "./ClipFrames";
@@ -18,6 +20,7 @@ import { Button, IconButton, Range } from "./ui";
 export function SelectedMediaInspector({
   doc,
   selection,
+  group,
   urls,
   filter,
   onChange,
@@ -27,12 +30,13 @@ export function SelectedMediaInspector({
 }: {
   doc: Document;
   selection: { track: Track; id: string };
+  group?: TimelineSelection[];
   urls: Record<string, string>;
   filter: boolean;
   onChange: (d: Document) => void;
   onCrop: () => void;
   onExtract: () => void;
-  onReplace: (id: string) => void;
+  onReplace: (ids: string[]) => void;
 }) {
   const item =
     selection.track === "audio"
@@ -45,29 +49,33 @@ export function SelectedMediaInspector({
       <p className="panel-note">{uiText("Select an item on the timeline.")}</p>
     );
   const source = doc.sources[item.sourceIndex];
-  const update = (
-    fn: (
-      item: Partial<Segment & Overlay & AudioLayer> & {
-        start: number;
-        end: number;
-      },
-    ) => void,
-  ) => {
+  const selected = group ?? [selection];
+  const targets = selected.filter((entry) => entry.track !== "texts");
+  const media = targets.map(({ track, id }) =>
+    doc[track as "segments" | "overlays" | "audio"].find((clip) => clip.id === id)!);
+  const allVisual = targets.every(({ track }) => track !== "audio");
+  const allAudio = targets.every(({ track }) => track === "audio");
+  const allPlayable = media.every((clip) => doc.sources[clip.sourceIndex].kind !== "image");
+  const canExtract = targets.every(({ track }, index) => track === "segments" &&
+    doc.sources[media[index].sourceIndex].kind === "video" &&
+    doc.sources[media[index].sourceIndex].hasAudio !== false);
+  type EditableMedia = Partial<Segment & Overlay & AudioLayer> & { start: number; end: number };
+  const update = (fn: (clip: EditableMedia, track: Track) => void) => {
     const next = structuredClone(doc);
-    const item = next[
-      selection.track as "segments" | "audio" | "overlays"
-    ].find((x) => x.id === selection.id);
-    if (item) {
-      fn(item);
-      onChange(next);
+    for (const { track, id } of targets) {
+      const clip = next[track as "segments" | "overlays" | "audio"].find((x) => x.id === id);
+      if (clip) fn(clip, track);
     }
+    onChange(next);
   };
-  const audio = selection.track === "audio",
-    overlay = selection.track === "overlays";
+  function editAppearance(edit: (value: Appearance) => void) {
+    update((clip) => edit(clip.appearance ??= appearance()));
+  }
+  const audio = selection.track === "audio", overlay = selection.track === "overlays";
   const a =
     "appearance" in item ? item.appearance || appearance() : appearance();
   if (filter)
-    return audio ? (
+    return !allVisual ? (
       <p className="panel-note">
         {uiText("Select video or an image to apply a filter.")}
       </p>
@@ -88,17 +96,15 @@ export function SelectedMediaInspector({
             />
           }
           onChange={(patch) =>
-            update((x) => {
-              x.appearance = { ...a, ...patch };
-            })
+            editAppearance((value) => Object.assign(value, patch))
           }
         />
         <AppearanceEditor
           mode="filters"
           onResetAdjustments={() =>
-            update((x) => {
+            update((x, track) => {
               x.appearance = {
-                ...a,
+                ...(x.appearance ?? appearance()),
                 brightness: 0,
                 contrast: 1,
                 saturation: 1,
@@ -106,7 +112,7 @@ export function SelectedMediaInspector({
                 adjustments: {},
                 opacity: 1,
               };
-              if (overlay) x.opacity = 1;
+              if (track === "overlays") x.opacity = 1;
             })
           }
           opacityControl={
@@ -121,8 +127,8 @@ export function SelectedMediaInspector({
                   : a.opacity
               }
               onChange={(n) =>
-                update((x) => {
-                  if (overlay) x.opacity = n;
+                update((x, track) => {
+                  if (track === "overlays") x.opacity = n;
                   else {
                     x.appearance ??= appearance();
                     x.appearance.opacity = n;
@@ -132,11 +138,8 @@ export function SelectedMediaInspector({
             />
           }
           value={a}
-          onChange={(value) =>
-            update((x) => {
-              x.appearance = value;
-            })
-          }
+          onChange={(value) => update((x) => { x.appearance = value; })}
+          onEdit={editAppearance}
           url={urls[source.id]}
           image={source.kind === "image"}
           sourceDuration={source.duration}
@@ -151,29 +154,34 @@ export function SelectedMediaInspector({
       >
         <div className="section-heading">
           <h3>
-            {audio
+            {group ? uiText("Playback") : audio
               ? uiText("Audio")
               : overlay
                 ? uiText("Overlay")
                 : uiText("Clip")}
           </h3>
-          <IconButton
-            label={uiText("Reset playback")}
-            onClick={() =>
-              update((x) => {
-                x.speed = 1;
-                x.volume = overlay ? 0 : 1;
-                x.fadeIn = 0;
-                x.fadeOut = 0;
-                if (audio) x.muted = false;
-              })
-            }
-          >
-            <RotateCcw size={15} />
-          </IconButton>
+          {(!group || allPlayable) && (
+            <IconButton
+              label={uiText("Reset playback")}
+              onClick={() =>
+                update((x, track) => {
+                  if (group && track !== "segments") {
+                    x.end = Math.min(duration(doc), x.start + (x.end - x.start) * (x.speed ?? 1));
+                  }
+                  x.speed = 1;
+                  x.volume = track === "overlays" ? 0 : 1;
+                  x.fadeIn = 0;
+                  x.fadeOut = 0;
+                  if (track === "audio") x.muted = false;
+                })
+              }
+            >
+              <RotateCcw size={15} />
+            </IconButton>
+          )}
         </div>
-        <p className="clip-name">{source.name}</p>
-        {source.kind !== "image" && (
+        {!group && <p className="clip-name">{source.name}</p>}
+        {allPlayable && (
           <>
             <Range
               label="Volume"
@@ -187,7 +195,7 @@ export function SelectedMediaInspector({
                 })
               }
             />
-            {audio && (
+            {allAudio && (
               <AudioFadeControls
                 value={item}
                 onChange={(patch) => update((x) => Object.assign(x, patch))}
@@ -201,13 +209,10 @@ export function SelectedMediaInspector({
               resetValue={1}
               value={item.speed ?? 1}
               onChange={(n) =>
-                update((x) => {
-                  if (audio || overlay)
+                update((x, track) => {
+                  if (track !== "segments")
                     x.end = Math.min(
-                      doc.segments.reduce(
-                        (sum, s) => sum + (s.end - s.start) / s.speed,
-                        0,
-                      ),
+                      duration(doc),
                       x.start + ((x.end - x.start) * (x.speed ?? 1)) / n,
                     );
                   x.speed = n;
@@ -216,15 +221,15 @@ export function SelectedMediaInspector({
             />
           </>
         )}
-        {!audio && !overlay && source.kind === "video" && (
+        {canExtract && (
           <Button secondary onClick={onExtract}>
             <AudioLines size={15} />
             {uiText("Extract audio")}
           </Button>
         )}
-        {audio && (
+        {allAudio && (
           <>
-            <Button secondary onClick={() => onReplace(item.id)}>
+            <Button secondary onClick={() => onReplace(targets.map(({ id }) => id))}>
               {uiText("Replace audio")}
             </Button>
             <label className="checkbox">
@@ -242,28 +247,25 @@ export function SelectedMediaInspector({
           </>
         )}
       </section>
-      {!audio && (
+      {allVisual && (
         <AppearanceEditor
           value={a}
           onResetCrop={() =>
-            update((x) => {
+            update((x, track) => {
               const defaults = appearance();
               x.appearance = {
-                ...a,
+                ...(x.appearance ?? appearance()),
                 crop: defaults.crop,
                 rotation: 0,
                 flipX: false,
                 flipY: false,
               };
               delete x.appearance.cameraZoom;
-              if (overlay) (x as Overlay).rotation = 0;
+              if (track === "overlays") (x as Overlay).rotation = 0;
             })
           }
-          onChange={(value) =>
-            update((x) => {
-              x.appearance = value;
-            })
-          }
+          onChange={(value) => update((x) => { x.appearance = value; })}
+          onEdit={editAppearance}
           onCrop={onCrop}
         />
       )}

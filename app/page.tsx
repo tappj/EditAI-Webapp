@@ -99,9 +99,8 @@ import {
 import {
   newDocument,
   newSegment,
-  makeOverlay,
+  makeOverlays,
   appearance,
-  duplicate,
   duration,
   atTime,
   segmentDuration,
@@ -172,6 +171,9 @@ import {
   isReferenceSpeechWord,
 } from "@/lib/editor/reference-intent";
 import { makeReference, type Reference } from "@/lib/editor/reference";
+import { collectSourcePreviews } from "@/lib/editor/source-previews";
+import { canAssembleReference } from "@/lib/editor/reference-sequence-contract.mjs";
+import { assembleReference } from "@/lib/editor/reference-sequence";
 import {
   calibratedReferenceBox,
   calibrateReferenceText,
@@ -231,9 +233,13 @@ import { removeUnusedSource, reusableMedia, reuseSource, type ReusableMediaRole 
 import { EditorSourceLibrary } from "./components/EditorSourceLibrary";
 import { EditorTimeline } from "./components/EditorTimeline";
 import { copyItem, pasteItem, type EditorCopy } from "@/lib/editor/clipboard";
-import { fitLayers, layerAction, type Track } from "@/lib/editor/timeline";
+import {
+  fitLayers, layerAction, timelineSelection, selectionTiming, canDeleteSelection,
+  deleteTimelineSelection, canSplitSelection, editTimelineSelection, type Track,
+} from "@/lib/editor/timeline";
 import { CLEAN_AUDIO_VERSION } from "@/lib/editor/audio-cleanup";
 import { warmSpeechDetector } from "@/lib/editor/speech-regions";
+import { asksForAutomaticCut, needsCutEvidence, pauseCutScope } from "@/lib/editor/chat-cut";
 import { quietPauses, prepareAudioEvidence, QUIET_CUT_VERSION } from "@/lib/editor/audio-evidence";
 import { recordSpeechRegions, requireAudioAnalysis } from "@/lib/editor/audio-final-check";
 type Screen =
@@ -426,7 +432,7 @@ export default function App({
 }) {
   const voiceStart = useRef(0);
   const latestProfileName = useRef("");
-  const editorCopy = useRef<{ projectId: string; copy: EditorCopy } | null>(
+  const editorCopy = useRef<{ projectId: string; copies: { clip: EditorCopy; offset: number }[] } | null>(
     null,
   );
   const [session, setSession] = useState<any>(null),
@@ -888,7 +894,7 @@ export default function App({
     projectRef = useRef(project),
     urlsRef = useRef(urls),
     mediaKind = useRef("overlay");
-  const replacingAudio = useRef<string | null>(null);
+  const replacingAudio = useRef<string[] | null>(null);
   const hasPositionedPlayhead = useRef(false);
   const footageInsertionTime = useRef<number | undefined>(undefined);
   const historyRef = useRef(history);
@@ -913,6 +919,11 @@ export default function App({
   }, []);
   const getPlaybackTime = useCallback(() => player.current?.time || 0, []);
   const [reference, setReference] = useState<Reference | null>(null);
+  const [previewReference, setPreviewReference] = useState<Reference | null>(null);
+  const referenceSpeech = useRef(new WeakMap<Reference, {
+    id?: string;
+    words?: ReturnType<typeof normalizeTranscript>;
+  }>());
   const referenceInput = useRef<HTMLInputElement>(null);
   const chatMessagesRef = useRef<HTMLDivElement>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
@@ -927,6 +938,19 @@ export default function App({
   const manualTextSelected = !!textLayer && !isCaptionLayer(textLayer);
   const primaryItem = selectedLayer?.id || selectedText || selected;
   const multipleItems = highlightedItems.size > 1;
+  const selection = doc ? timelineSelection(doc, multipleItems ? highlightedItems : new Set([primaryItem])) : [];
+  const allText = multipleItems && selection.every(({ track }) => track === "texts");
+  const allMedia = multipleItems && selection.every(({ track }) => track !== "texts");
+  const canTransformPreview = multipleItems && selection.every(({ track }) => track === "overlays" || track === "texts");
+  const canFilterSelection = allMedia && selection.every(({ track }) => track !== "audio");
+  const hasMediaInspector = allMedia && (tool !== "filter" || canFilterSelection);
+  const canDelete = !!doc && canDeleteSelection(doc, selection);
+  const canSplit = !!doc && (!multipleItems || canSplitSelection(doc, selection, playhead));
+  const canDuplicate = !!doc && selection.length > 0 && (!multipleItems || selection.every((item) =>
+    item.track === "segments" || total - selectionTiming(doc, item).end >= 0.05));
+  const canCrop = !!selection.length && selection.every(({ track }) => track === "segments" || track === "overlays");
+  const canOverlay = !!doc && !!selection.length && selection.every(({ track }) => track === "segments") &&
+    selection.length < doc.segments.length && (multipleItems || tool !== "captions");
   const cleanupClips = doc ? [...doc.segments, ...doc.overlays, ...doc.audio]
     .filter((clip) => (multipleItems ? highlightedItems.has(clip.id) : clip.id === primaryItem) &&
       doc.sources[clip.sourceIndex]?.kind !== "image" &&
@@ -937,7 +961,7 @@ export default function App({
     setHighlightedItems(new Set());
     hasPositionedPlayhead.current = false;
   }, [project?.id, screen]);
-  const individualTextStyle = textLayer && (manualTextSelected || onlySelectedText);
+  const individualTextStyle = textLayer && (allText || manualTextSelected || onlySelectedText);
   const mediaSelection: {
     track: "segments" | "audio" | "overlays";
     id: string;
@@ -1469,38 +1493,32 @@ export default function App({
         ["c", "v"].includes(e.key.toLowerCase())
       ) {
         if (e.key.toLowerCase() === "c") {
-          const selection =
-            selectedLayer ||
-            (selectedText
-              ? { track: "texts" as const, id: selectedText }
-              : { track: "segments" as const, id: selected });
-          if (multipleItems || !selection.id || !project) return;
+          if (!selection.length || !project) return;
           e.preventDefault();
+          const locations = selection.map((item) => ({
+            clip: copyItem(project.document, item.track, item.id),
+            start: selectionTiming(project.document, item).start,
+          }));
+          const first = Math.min(...locations.map(({ start }) => start));
           editorCopy.current = {
             projectId: project.id,
-            copy: copyItem(project.document, selection.track, selection.id),
+            copies: locations.map(({ clip, start }) => ({ clip, offset: start - first })),
           };
         } else if (editorCopy.current && project) {
           e.preventDefault();
           try {
             if (editorCopy.current.projectId !== project.id)
               throw Error("Copy an item from this edit before pasting.");
-            const result = pasteItem(
-              project.document,
-              editorCopy.current.copy,
-              player.current?.time ?? playhead,
-            );
-            change(result.doc);
-            setHighlightedItems(new Set());
-            setSelectedLayer({ track: result.track, id: result.id });
-            if (result.track === "texts") {
-              setSelectedText(result.id);
-              setTool("captions");
-            } else {
-              setSelectedText("");
-              setTool("clip");
-              if (result.track === "segments") setSelected(result.id);
+            let next = project.document;
+            const ids: string[] = [];
+            const time = player.current?.time ?? playhead;
+            for (const { clip, offset } of editorCopy.current.copies) {
+              const result = pasteItem(next, clip, time + offset);
+              ids.push(result.id);
+              next = result.doc;
             }
+            change(next);
+            selectTimelineItems(ids, ids.at(-1), next);
           } catch (error) {
             fail(error);
           }
@@ -1515,31 +1533,8 @@ export default function App({
         e.preventDefault();
         e.shiftKey ? redo() : undo();
       }
-      if (e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey && !multipleItems) {
-        try {
-          if (selectedLayer && selectedLayer.track !== "segments") {
-            change(
-              layerAction(
-                projectRef.current!.document,
-                selectedLayer.track,
-                selectedLayer.id,
-                "split",
-                player.current?.time || 0,
-              ),
-            );
-            return;
-          }
-          const a = atTime(
-            projectRef.current!.document,
-            player.current?.time || 0,
-          );
-          if (a)
-            change(
-              split(projectRef.current!.document, a.segment.id, a.sourceTime),
-            );
-        } catch (e) {
-          fail(e);
-        }
+      if (e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey) {
+        splitSelection(player.current?.time ?? playhead);
       }
     };
     addEventListener("keydown", fn);
@@ -1562,7 +1557,7 @@ export default function App({
       return;
     }
     try {
-      fitLayers(d);
+      fitLayers(d, projectRef.current.document);
       if (JSON.stringify(d) === JSON.stringify(projectRef.current.document))
         return;
       // A slider drag is one edit, including its final pointer-up snap.
@@ -1594,14 +1589,14 @@ export default function App({
     patch((d) => {
       const selected = d.texts.find((t) => t.id === selectedText);
       const applyToCaptions =
-        !onlySelectedText && (!selected || isCaptionLayer(selected));
+        !multipleItems && !onlySelectedText && (!selected || isCaptionLayer(selected));
       const style = Object.fromEntries(
         Object.entries(values).filter(
           ([key]) => !["id", "anchor", "text", "start", "end"].includes(key),
         ),
       );
       for (const t of d.texts.filter(
-        (t) => t.id === selectedText || (applyToCaptions && isCaptionLayer(t)),
+        (t) => multipleItems ? highlightedItems.has(t.id) : t.id === selectedText || (applyToCaptions && isCaptionLayer(t)),
       ))
         Object.assign(t, style);
       if (applyToCaptions) d.captionStyle = { ...d.captionStyle, ...style };
@@ -1765,38 +1760,46 @@ export default function App({
       setRemovingMedia(false);
     }
   }
-  function deleteSelection() {
-    if (!doc || multipleItems) return;
-    setHighlightedItems(new Set());
-    try {
-      if (selectedLayer && selectedLayer.track !== "segments") {
-        change(
-          layerAction(
-            doc,
-            selectedLayer.track,
-            selectedLayer.id,
-            "delete",
-            playhead,
-          ),
-        );
-        setSelectedLayer(null);
-        setSelectedText("");
-      } else if (segment) {
-        if (doc.segments.length <= 1) {
-          setNotice(
-            uiText(
-              "Keep at least one video clip in your edit. Add another clip before deleting this one.",
-            ),
-          );
-          return;
-        }
-        const copy = structuredClone(doc);
-        copy.segments = copy.segments.filter((s) => s.id !== segment.id);
-        change(copy);
-        setSelected(copy.segments[0].id);
-        setSelectedLayer(null);
-        setSelectedText("");
+  function cropSelection() {
+    if (!doc || !canCrop || busy) return;
+    player.current?.pause();
+    setPlaying(false);
+    const anchor = selection.find(({ id }) => id === primaryItem);
+    if (multipleItems && anchor) {
+      const { start, end } = selectionTiming(doc, anchor);
+      if (playhead < start || playhead >= end) {
+        const time = (start + end) / 2;
+        player.current?.seek(time);
+        setPlayhead(time);
       }
+    }
+    setCropping(true);
+  }
+  function splitSelection(time: number) {
+    if (!doc) return;
+    try {
+      if (multipleItems) {
+        if (canSplitSelection(doc, selection, time))
+          change(editTimelineSelection(doc, selection, "split", time));
+      } else if (selectedLayer && selectedLayer.track !== "segments") {
+        change(layerAction(doc, selectedLayer.track, selectedLayer.id, "split", time));
+      } else {
+        const active = atTime(doc, time);
+        if (active) change(split(doc, active.segment.id, active.sourceTime));
+      }
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function deleteSelection() {
+    if (!doc || !selection.length || busy) return;
+    if (!canDelete) {
+      setNotice(uiText("Keep at least one video clip in your edit. Add another clip before deleting this one."));
+      return;
+    }
+    try {
+      change(deleteTimelineSelection(doc, selection));
+      clearTimelineSelection();
     } catch (e) {
       fail(e);
     }
@@ -1808,11 +1811,11 @@ export default function App({
     setSelectedText("");
     setHighlightedItems(new Set());
   }
-  function selectTimelineItems(ids: Iterable<string>, primary?: string) {
-    if (!doc) return;
+  function selectTimelineItems(ids: Iterable<string>, primary?: string, timeline = doc) {
+    if (!timeline) return;
     const group = new Set(ids);
     const id = primary || [...group].at(-1);
-    const track = timelineTracks.find((track) => doc[track].some((item) => item.id === id));
+    const track = timelineTracks.find((track) => timeline[track].some((item) => item.id === id));
     if (!id || !track) {
       clearTimelineSelection();
       return;
@@ -2585,7 +2588,7 @@ export default function App({
   function syncProject(...args: Parameters<typeof writeProjectSources>) {
     return trackSave(() => writeProjectSources(...args));
   }
-  function pickAdditionalMedia(kind: "clip" | "overlay" | "audio", replacement: string | null = null, at?: number) {
+  function pickAdditionalMedia(kind: "clip" | "overlay" | "audio", replacement: string[] | null = null, at?: number) {
     mediaKind.current = kind;
     footageInsertionTime.current = at;
     replacingAudio.current = replacement;
@@ -2674,17 +2677,16 @@ export default function App({
           footage.push(newSegment(i, s.kind === "image" ? 3 : s.duration));
         } else if (kind === "audio") {
           if (replacement) {
-            const clip = d.audio.find((a) => a.id === replacement);
-            if (!clip || s.kind === "image")
+            const clips = d.audio.filter((clip) => replacement.includes(clip.id));
+            if (clips.length !== replacement.length || s.kind === "image")
               throw Error("Choose playable audio to replace this sound.");
-            clip.sourceIndex = i;
-            delete clip.audioCleanup;
-            delete clip.audioCleanupVersion;
-            clip.sourceStart = 0;
-            clip.end = Math.min(
-              clip.end,
-              clip.start + s.duration / (clip.speed ?? 1),
-            );
+            for (const clip of clips) {
+              clip.sourceIndex = i;
+              delete clip.audioCleanup;
+              delete clip.audioCleanupVersion;
+              clip.sourceStart = 0;
+              clip.end = Math.min(clip.end, clip.start + s.duration / (clip.speed ?? 1));
+            }
             continue;
           }
           const lane = Array.from(
@@ -2764,57 +2766,60 @@ export default function App({
     replacingAudio.current = null;
   }
   function moveSelectedToOverlay() {
-    if (!doc || !segment) return;
+    if (!doc || !canOverlay || busy) return;
     try {
-      change(makeOverlay(doc, segment.id, playhead));
-      setSelectedLayer({
-        track: "overlays",
-        id: segment.id,
-      });
-      setSelected(doc.segments.find((x) => x.id !== segment.id)?.id || "");
-      setTool("clip");
+      const ids = selection.map(({ id }) => id);
+      const next = makeOverlays(doc, ids, playhead);
+      change(next);
+      selectTimelineItems(ids, primaryItem, next);
     } catch (e) {
       fail(e);
     }
   }
   function detachClipAudio() {
-    if (!doc || !segment || doc.sources[segment.sourceIndex].kind !== "video")
-      return;
+    if (!doc || !selection.length || busy || selection.some(({ track, id }) => {
+      const clip = doc.segments.find((item) => item.id === id);
+      return track !== "segments" || !clip || doc.sources[clip.sourceIndex].kind !== "video" ||
+        doc.sources[clip.sourceIndex].hasAudio === false;
+    })) return;
     try {
-      const d = structuredClone(doc),
-        clip = d.segments.find((s) => s.id === segment.id)!;
-      const start = d.segments
-        .slice(0, d.segments.indexOf(clip))
-        .reduce((sum, s) => sum + segmentDuration(s), 0);
-      const end = start + segmentDuration(clip);
-      const lane = Array.from({ length: LANE_LIMITS.audio }, (_, i) => i).find(
-        (l) =>
-          !d.audio.some((a) => a.lane === l && a.start < end && a.end > start),
-      );
-      if (lane == null)
-        throw Error(
-          "All audio tracks are occupied here. Move or trim a sound first.",
+      const d = structuredClone(doc);
+      const extracted: string[] = [];
+      for (const { id } of selection) {
+        const clip = d.segments.find((s) => s.id === id)!;
+        const start = d.segments
+          .slice(0, d.segments.indexOf(clip))
+          .reduce((sum, s) => sum + segmentDuration(s), 0);
+        const end = start + segmentDuration(clip);
+        const lane = Array.from({ length: LANE_LIMITS.audio }, (_, i) => i).find(
+          (l) =>
+            !d.audio.some((a) => a.lane === l && a.start < end && a.end > start),
         );
-      const audio = {
-        id: crypto.randomUUID(),
-        sourceIndex: clip.sourceIndex,
-        audioCleanup: clip.audioCleanup,
-        audioCleanupVersion: clip.audioCleanupVersion,
-        sourceStart: clip.start,
-        start,
-        end,
-        speed: clip.speed,
-        lane,
-        volume: clip.volume,
-        fadeIn: clip.fadeIn ?? 0,
-        fadeOut: clip.fadeOut ?? 0,
-      };
-      d.audio.push(audio);
-      clip.volume = 0;
+        if (lane == null)
+          throw Error(
+            "All audio tracks are occupied here. Move or trim a sound first.",
+          );
+        const audio = {
+          id: crypto.randomUUID(),
+          sourceIndex: clip.sourceIndex,
+          audioCleanup: clip.audioCleanup,
+          audioCleanupVersion: clip.audioCleanupVersion,
+          sourceStart: clip.start,
+          start,
+          end,
+          speed: clip.speed,
+          lane,
+          volume: clip.volume,
+          fadeIn: clip.fadeIn ?? 0,
+          fadeOut: clip.fadeOut ?? 0,
+        };
+        d.audio.push(audio);
+        extracted.push(audio.id);
+        clip.volume = 0;
+      }
       validate(d);
       change(d);
-      setSelectedLayer({ track: "audio", id: audio.id });
-      setTool("clip");
+      selectTimelineItems(extracted, extracted.at(-1), d);
     } catch (e) {
       fail(e);
     }
@@ -3222,7 +3227,7 @@ export default function App({
             preparing.delete(i);
             // Keep at most one additional provider job in flight. IDs and
             // checkpoints still commit in the same source order as before.
-            if (automaticCut) {
+            if (automaticCut || allowNoSpeech === "reference") {
               const next = d.sources.findIndex((source, index) =>
                 index > i && source.kind === "video" && !source.transcribed && !source.speechAlignment);
               if (next >= 0) void prepareSource(next);
@@ -3232,13 +3237,26 @@ export default function App({
               out.sources[i].speechJob = jobId;
               await persistTranscript();
             }
+            let waitedForReferenceLimit = false;
             for (let attempt = 0; attempt < 460; attempt++) {
               activeSignal?.throwIfAborted();
               setBusy(`Transcribing with publik · ${s.name}`);
-              const job = await speechApi("ai/transcription-job/" + jobId).catch((error) => {
+              let job;
+              try {
+                job = await speechApi("ai/transcription-job/" + jobId);
+              } catch (error: any) {
+                const retryAt = rateLimitRetryAt(error);
+                const delay = retryAt === undefined ? Infinity : retryAt - Date.now();
+                if (allowNoSpeech === "reference" && !waitedForReferenceLimit && attempt < 459 && delay <= 45000) {
+                  // Keep this saved job. Retrying its read does not submit new audio.
+                  waitedForReferenceLimit = true;
+                  setBusy("Waiting for the transcription limit to reset");
+                  await waitForTranscription(Math.max(0, delay) + 250, activeSignal);
+                  continue;
+                }
                 if (error?.status === 410) error.status = 503;
                 throw error;
-              });
+              }
               if (job.status === "completed") {
                 evidenceAudio ??= await audioSection(0, s.duration);
                 try {
@@ -3285,7 +3303,10 @@ export default function App({
                 "transcribe",
                 d.sources.length,
               );
-              await waitForTranscription(attempt < 6 ? 500 : attempt < 20 ? 1000 : 2000, activeSignal);
+              const pollDelay = allowNoSpeech === "reference"
+                ? Math.min(2400, 900 + attempt * 300)
+                : attempt < 6 ? 500 : attempt < 20 ? 1000 : 2000;
+              await waitForTranscription(pollDelay, activeSignal);
             }
           } else {
             await transcribeSections();
@@ -3416,31 +3437,37 @@ export default function App({
     setDictationVersion((version) => version + 1);
     setLivePrompt("");
   }
-  async function dictatePrompt(file: File, signal: AbortSignal) {
+  async function transcribeShortAudio(
+    file: File,
+    signal: AbortSignal,
+    saved?: { id?: string },
+    spokenLanguage = language,
+  ) {
     if (!session?.profile.consent)
       throw Error("Allow AI processing in Settings before sending audio.");
     if (!(await hasAudioSignal(file))) throw Error("No speech detected in this recording.");
     signal.throwIfAborted();
     const speechApi = (path: string, body?: unknown) =>
       requestApi(path, body, undefined, undefined, undefined, signal);
-    let transcript: {
-      text?: unknown;
-      segments?: { text?: unknown }[];
-      words?: { word?: unknown; text?: unknown }[];
-    } | undefined;
+    let transcript: Parameters<typeof normalizeTranscript>[0] | undefined;
     if (session.profile.choice === "publik") {
-      const uploadId = await uploadSpeechAudio(file, speechApi, signal);
-      const started = await speechApi("ai/transcription-job", {
-        uploadId,
-        sourceId: crypto.randomUUID(),
-        language,
-      });
-      if (typeof started.id !== "string" || !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(started.id))
-        throw Error("EditAI could not read the transcription ID.");
+      let jobId = saved?.id;
+      if (!jobId) {
+        const uploadId = await uploadSpeechAudio(file, speechApi, signal);
+        const started = await speechApi("ai/transcription-job", {
+          uploadId,
+          sourceId: crypto.randomUUID(),
+          language: spokenLanguage,
+        });
+        if (typeof started.id !== "string" || !/^trx_[a-zA-Z0-9_-]{1,160}$/.test(started.id))
+          throw Error("EditAI could not read the transcription ID.");
+        jobId = started.id;
+        if (saved) saved.id = jobId;
+      }
       const deadline = Date.now() + 120000;
-      let pollDelay = 400;
+      let pollDelay = saved ? 1000 : 400;
       while (Date.now() < deadline) {
-        const job = await speechApi("ai/transcription-job/" + started.id);
+        const job = await speechApi("ai/transcription-job/" + jobId);
         if (job.status === "completed") {
           transcript = job;
           break;
@@ -3454,10 +3481,14 @@ export default function App({
     } else {
       const form = new FormData();
       form.set("file", file);
-      if (validLanguage(language)) form.set("language", language);
+      if (validLanguage(spokenLanguage)) form.set("language", spokenLanguage);
       transcript = await speechApi("ai/transcribe", form);
     }
     if (!transcript) throw Error("Transcription is still running.");
+    return transcript;
+  }
+  async function dictatePrompt(file: File, signal: AbortSignal) {
+    const transcript = await transcribeShortAudio(file, signal);
     const cleanText = (value: unknown) => typeof value === "string" ? value.trim() : "";
     const segments = Array.isArray(transcript.segments) ? transcript.segments : [];
     const words = Array.isArray(transcript.words) ? transcript.words : [];
@@ -3468,6 +3499,44 @@ export default function App({
     if (!line) throw Error("No speech detected in this recording.");
     signal.throwIfAborted();
     addDictation(line);
+  }
+  async function cutChatPauses(d: Document, start: number, end: number) {
+    const cuts: { clip: number; start: number; end: number; segmentId: string }[] = [];
+    let verifiedClips = 0;
+    for (const segment of d.segments.slice(start, end)) {
+      activeSignal?.throwIfAborted();
+      const source = d.sources[segment.sourceIndex];
+      if (source.kind !== "video" || source.hasAudio === false || segment.volume === 0) continue;
+      setBusy(`Checking speech pauses · ${source.name}`);
+      const media = await loadMedia(source.id);
+      if (!media) throw Error("Source media is missing.");
+      let audio;
+      try {
+        audio = await extractAudio(media, segment.start, segment.end - segment.start);
+      } catch (error) {
+        if (errorMessage(error) === NO_AUDIO) continue;
+        throw error;
+      }
+      let hasSpeech = false;
+      const words = d.words.filter((word) => word.clip === segment.sourceIndex &&
+        word.start < segment.end && word.end > segment.start);
+      const ranges = await quietPauses(audio, words, segment.sourceIndex, segment.start,
+        (complete, _bounds, regions) => {
+          hasSpeech = complete && Boolean(regions?.length || words.some((word) => !isNonSpeechMarker(word.text)));
+        }, true);
+      if (!hasSpeech) continue;
+      verifiedClips++;
+      // Keep a clip with no verified speech intact, including intentional B-roll.
+      for (const range of ranges)
+        cuts.push({ ...range, segmentId: segment.id });
+    }
+    activeSignal?.throwIfAborted();
+    return {
+      document: cuts.length ? applyCuts(d, cuts) : d,
+      message: cuts.length ? "Removed the measured pauses from the requested clips."
+        : verifiedClips ? "I found no long pauses to trim in the requested clips."
+        : "I found no verifiable speech pauses in the requested clips.",
+    };
   }
   async function sendChat(choice?: string) {
     if (!doc || (!choice && !draftPrompt.trim() && !reference) || operationActive.current)
@@ -3498,13 +3567,56 @@ export default function App({
                 chatLanguageUsage.owner === languageOwner ? chatLanguageUsage.scores : {},
               );
           if (draft.trim()) rememberLanguageUse(draft.trim());
+          const finishChatEdit = async (d: Document, message: string) => {
+            const current = projectRef.current;
+            activeSignal?.throwIfAborted();
+            if (current?.id !== initiatingProject.id)
+              throw Error("Reopen the original edit before sending this message again.");
+            if (d !== current.document && d !== doc) {
+              fitLayers(d, current.document);
+              if (JSON.stringify(d) !== JSON.stringify(current.document)) {
+                const saved = { ...current, document: d, updatedAt: Date.now() };
+                await saveProject(saved);
+                change(d, saved);
+                persistedProject.current = saved;
+                void persistRemoteProject(saved).catch(() => {});
+                await listProjects().then(setProjects).catch(fail);
+              }
+            }
+            if (backgroundRequested.current)
+              setNotice(
+                uiText("EditAI finished. Your changes are saved in Edits."),
+              );
+            setMessages((m) => [...m, { role: "assistant", text: message }]);
+          };
+          const pauseScope = !reference ? pauseCutScope(requestPrompt, doc.segments.length) : undefined;
+          if (pauseScope) {
+            const result = await cutChatPauses(doc, pauseScope.start, pauseScope.end);
+            await finishChatEdit(result.document, result.message);
+            return;
+          }
+          if (!reference && asksForAutomaticCut(requestPrompt)) {
+            const transcribed = await ensureWords(doc, initiatingProject, "reference");
+            if (!transcribed.words.some((word) => !isNonSpeechMarker(word.text))) {
+              await finishChatEdit(transcribed, "I found no spoken takes to auto-cut.");
+              return;
+            }
+            requireAudioAnalysis(transcribed, QUIET_CUT_VERSION);
+            setBusy("EditAI is creating your cut");
+            const plan = await api("ai/edit", { words: transcribed.words });
+            await finishChatEdit(applyAutomaticCuts(transcribed, [
+              ...planCuts(transcribed, plan), ...(transcribed.quietCuts || []),
+            ]), "Applied Auto Cut to tighten the edit.");
+            return;
+          }
           // Reference pacing needs source words before planning cuts; reuse cached
           // jobs/transcripts. Silent target footage can still receive a visual match.
           let context = doc;
           const hasManualText = doc.texts.some((layer) => !isCaptionLayer(layer) && layer.text.trim());
           const knownTextOnly = isTextTemplateRequest(requestPrompt) ||
-            (hasManualText && requestsExistingTextStyle(requestPrompt)) || explicitlyNoSpeech(requestPrompt);
-          if (reference && !knownTextOnly &&
+            (hasManualText && requestsExistingTextStyle(requestPrompt));
+          if ((reference || needsCutEvidence(requestPrompt)) &&
+              !knownTextOnly && !explicitlyNoSpeech(requestPrompt) &&
               doc.segments.some(({ sourceIndex }) => {
                 const source = doc.sources[sourceIndex];
                 return source.kind === "video" && !source.transcribed;
@@ -3517,16 +3629,40 @@ export default function App({
             return context.segments.some((segment) => segment.sourceIndex === word.clip &&
               midpoint >= segment.start && midpoint < segment.end);
           });
-          const textMode = reference && referenceTextMode(requestPrompt, hasSpeech, hasManualText);
+          const sourceDurations = context.sources.map((s) => s.duration);
+          const referenceSequenceV1 = reference?.kind === "video" &&
+            context.segments.every((clip) => context.sources[clip.sourceIndex]?.kind === "video") &&
+            canAssembleReference(context, sourceDurations);
+          const textMode = reference && referenceTextMode(requestPrompt, hasSpeech, hasManualText, referenceSequenceV1);
           const referenceTextTemplate = textMode === "template";
           if (referenceTextTemplate) setBusy("Matching reference text layout");
           else if (textMode === "restyle") setBusy("Matching your text to the reference");
           else if (reference) setBusy("Matching reference text and pacing");
+          const { speechAudio, ...referenceEvidence } = reference ?? {};
+          let referenceTranscript: ReturnType<typeof normalizeTranscript> | undefined;
+          if (reference?.duration && speechAudio && previewReference === reference &&
+              !textMode && !knownTextOnly && activeSignal) {
+            const saved = referenceSpeech.current.get(reference) ?? {};
+            referenceSpeech.current.set(reference, saved);
+            if (!saved.words) {
+              setBusy("Reading the reference speech");
+              try {
+                const transcript = await transcribeShortAudio(speechAudio, activeSignal, saved, "auto");
+                saved.words = normalizeTranscript(transcript, reference.duration)
+                  .filter((word) => isReferenceSpeechWord(word.text)).slice(0, 600);
+              } catch {
+                activeSignal.throwIfAborted();
+              }
+            }
+            referenceTranscript = saved.words;
+          }
           const payload = {
             mode: "chat",
             captionPhrasesV1: true,
             referenceLayoutV1: true,
+            referenceSequenceV1: referenceSequenceV1 && !textMode,
             referenceTextMotionV1: true,
+            mutedPrimaryClipV1: true,
             wordTextEffectsV1: true,
             referenceBoxesV1: true,
             referenceTextTemplate,
@@ -3580,7 +3716,7 @@ export default function App({
               name: s.name,
               isAudioOnly: s.kind === "audio",
             })),
-            sourceDurations: doc.sources.map((s) => s.duration),
+            sourceDurations,
             selectedClipID:
               selectedLayer?.track !== "texts"
                 ? selectedLayer?.id || selected
@@ -3589,9 +3725,28 @@ export default function App({
             playhead,
             captionFormat: doc.captionFormat,
             supportedOperations,
-            reference,
+            reference: reference ? referenceEvidence : reference,
+            ...(referenceTranscript?.length ? { referenceTranscript } : {}),
           };
-          const reply = await api("ai/chat", payload);
+          const previewSources = reference && previewReference === reference && !textMode
+            ? context.sources.flatMap((source, index) => {
+                const url = urlsRef.current[source.id];
+                return source.kind === "video" && url
+                  ? [{ source: index, url, duration: source.duration }]
+                  : [];
+              })
+            : [];
+          const previewBudget = previewSources.length
+            ? Math.min(400_000, 2_050_000 - new TextEncoder().encode(JSON.stringify(payload)).length)
+            : 0;
+          if (previewBudget >= 16_000) setBusy("Comparing footage previews");
+          const sourcePreviews = await collectSourcePreviews(previewSources, previewBudget, activeSignal);
+          activeSignal?.throwIfAborted();
+          if (reference && sourcePreviews.length) setBusy("Matching footage to reference");
+          const reply = await api("ai/chat", {
+            ...payload,
+            ...(sourcePreviews.length ? { sourcePreviews } : {}),
+          });
           activeSignal?.throwIfAborted();
           if (typeof reply.message !== "string" || !reply.message.trim() ||
               !Array.isArray(reply.operations) ||
@@ -3604,11 +3759,15 @@ export default function App({
           let d = context;
           const styleCycle = reference ? reply.captionStyleCycle : undefined;
           const usesStyleCycle = styleCycle?.length > 0;
-          if (reply.generateCaptions || reply.captionFormat) {
-            d = await ensureWords(d);
-            if (!usesStyleCycle)
-              d = captions(d, reply.captionFormat || d.captionFormat);
+          const generateSpeechCaptions = reply.generateCaptions || reply.captionFormat;
+          if (generateSpeechCaptions) d = await ensureWords(d);
+          if (reply.referenceSequence != null) {
+            if (!payload.referenceSequenceV1)
+              throw Error("Eva returned a footage sequence for a text-only or existing edit.");
+            d = assembleReference(d, reply.referenceSequence);
           }
+          if (generateSpeechCaptions && !usesStyleCycle)
+            d = captions(d, reply.captionFormat || d.captionFormat);
           const fittedBoxes = new Set<string>();
           const boxContext = reference
             ? await prepareReferenceBoxes(reply.operations)
@@ -3662,26 +3821,7 @@ export default function App({
             );
             d = result.document;
           }
-          const current = projectRef.current;
-          activeSignal?.throwIfAborted();
-          if (current?.id !== initiatingProject.id)
-            throw Error("Reopen the original edit before sending this message again.");
-          if (d !== current.document && d !== doc) {
-            fitLayers(d);
-            if (JSON.stringify(d) !== JSON.stringify(current.document)) {
-              const saved = { ...current, document: d, updatedAt: Date.now() };
-              await saveProject(saved);
-              change(d, saved);
-              persistedProject.current = saved;
-              void persistRemoteProject(saved).catch(() => {});
-              await listProjects().then(setProjects).catch(fail);
-            }
-          }
-          if (backgroundRequested.current)
-            setNotice(
-              uiText("EditAI finished. Your changes are saved in Edits."),
-            );
-          setMessages((m) => [...m, { role: "assistant", text: reply.message }]);
+          await finishChatEdit(d, reply.message);
         } catch (error) {
           setMessages((m) => m.filter((entry) => entry !== outgoing));
           if (!choice) setPrompt((value) => value || draft);
@@ -4870,6 +5010,19 @@ export default function App({
                             </IconButton>
                           )}
                         </div>
+                        {reference?.kind === "video" && (
+                          <label className="reference-source-option">
+                            <input
+                              type="checkbox"
+                              checked={previewReference === reference}
+                              onChange={(e) => setPreviewReference(e.target.checked ? reference : null)}
+                              disabled={Boolean(busy)}
+                            />
+                            {reference.speechAudio
+                              ? uiText("Share clip stills and reference audio with Eva")
+                              : uiText("Share clip stills with Eva for shot matching")}
+                          </label>
+                        )}
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
@@ -5161,7 +5314,7 @@ export default function App({
                         ref={canvas}
                         aria-label={uiText("Video preview")}
                       />
-                      {!cropping && !chatWorking && !multipleItems && (
+                      {!cropping && !chatWorking && (!multipleItems || canTransformPreview) && (
                         <PreviewHandles
                           canvas={canvas}
                           doc={doc}
@@ -5174,8 +5327,13 @@ export default function App({
                           }
                           time={playhead}
                           onlySelectedText={onlySelectedText}
+                          group={multipleItems ? highlightedItems : undefined}
                           onChange={change}
                           onSelect={(id, track) => {
+                            if (multipleItems && highlightedItems.has(id)) {
+                              selectTimelineItems(highlightedItems, id);
+                              return;
+                            }
                             setHighlightedItems(new Set());
                             setSelectedText(track === "texts" ? id : "");
                             setSelectedLayer({ track, id });
@@ -5200,6 +5358,7 @@ export default function App({
                           doc={doc}
                           track={mediaSelection.track}
                           id={mediaSelection.id}
+                          group={multipleItems ? selection : undefined}
                           onPreview={(next) => {
                             if (player.current) {
                               player.current.doc = next;
@@ -5295,6 +5454,7 @@ export default function App({
                         <button
                           className={tool === t.id ? "selected" : ""}
                           key={t.id}
+                          disabled={multipleItems && (t.id === "captions" ? !allText : t.id === "filter" ? !canFilterSelection : !allMedia)}
                           onClick={() => {
                             closeCrop();
                             setTool(t.id);
@@ -5307,9 +5467,10 @@ export default function App({
                         </button>
                       ))}
                     </div>
-                    {multipleItems ? (
+                    {multipleItems && (
                       <p className="inspector-selection-status" role="status">{uiText("{0} timeline items selected", { 0: highlightedItems.size })}</p>
-                    ) : tool === "captions" ? (
+                    )}
+                    {(!multipleItems || allText || hasMediaInspector) && (tool === "captions" ? (
                       <>
                         <div className="section-heading">
                           <h3>{uiText("Text")}</h3>
@@ -5324,12 +5485,12 @@ export default function App({
                           <textarea
                             aria-label={uiText("Caption text")}
                             placeholder={uiText("Text")}
-                            value={textLayer.text}
+                            value={allText && doc.texts.some((t) => highlightedItems.has(t.id) && t.text !== textLayer.text) ? "" : textLayer.text}
                             onChange={(e) =>
                               patch((d) => {
-                                d.texts.find(
-                                  (t) => t.id === selectedText,
-                                )!.text = e.target.value;
+                                for (const t of d.texts)
+                                  if (allText ? highlightedItems.has(t.id) : t.id === selectedText)
+                                    t.text = e.target.value;
                               })
                             }
                           />
@@ -5369,7 +5530,7 @@ export default function App({
                           }
                         >
                           <summary>{uiText("Text style")}</summary>
-                          {!manualTextSelected && (
+                          {!manualTextSelected && !multipleItems && (
                             <label className="checkbox">
                               <input
                                 type="checkbox"
@@ -5421,18 +5582,9 @@ export default function App({
                                   }
                                 />
                               ))}
-                              <Button
-                                secondary
-                                onClick={() =>
-                                  patch((d) => {
-                                    d.texts = d.texts.filter(
-                                      (t) => t.id !== selectedText,
-                                    );
-                                  })
-                                }
-                              >
+                              <Button secondary disabled={!canDelete || !!busy} onClick={deleteSelection}>
                                 <Trash2 size={15} />
-                                {uiText("Delete text")}
+                                {multipleItems ? uiText("Delete selected") : uiText("Delete text")}
                               </Button>
                             </>
                           )}
@@ -5442,21 +5594,18 @@ export default function App({
                       <SelectedMediaInspector
                         doc={doc}
                         selection={mediaSelection}
+                        group={multipleItems ? selection : undefined}
                         urls={urls}
                         filter={tool === "filter"}
                         onChange={(next) => {
                           closeCrop();
                           change(next);
                         }}
-                        onCrop={() => {
-                          player.current?.pause();
-                          setPlaying(false);
-                          setCropping(true);
-                        }}
+                        onCrop={cropSelection}
                         onExtract={detachClipAudio}
-                        onReplace={(id) => pickAdditionalMedia("audio", id)}
+                        onReplace={(ids) => pickAdditionalMedia("audio", ids)}
                       />
-                    )}
+                    ))}
                   </div>
                 </div>
                 <div
@@ -5501,82 +5650,35 @@ export default function App({
                     <div className="timeline-edit-actions">
                       <IconButton
                         label={uiText("Split")}
-                        disabled={multipleItems}
-                        onClick={() => {
-                          try {
-                            if (
-                              selectedLayer &&
-                              selectedLayer.track !== "segments"
-                            ) {
-                              change(
-                                layerAction(
-                                  doc,
-                                  selectedLayer.track,
-                                  selectedLayer.id,
-                                  "split",
-                                  playhead,
-                                ),
-                              );
-                              return;
-                            }
-                            const a = atTime(doc, playhead);
-                            if (a)
-                              change(split(doc, a.segment.id, a.sourceTime));
-                          } catch (e) {
-                            fail(e);
-                          }
-                        }}
+                        disabled={!canSplit || !!busy}
+                        onClick={() => splitSelection(playhead)}
                       >
                         <Scissors size={17} />
                       </IconButton>
                       <IconButton
                         label={uiText("Overlay")}
-                        disabled={
-                          multipleItems ||
-                          !segment ||
-                          mediaSelection.track !== "segments" ||
-                          tool === "captions" ||
-                          doc.segments.length < 2
-                        }
+                        disabled={!canOverlay || !!busy}
                         onClick={moveSelectedToOverlay}
                       >
                         <Layers size={17} />
                       </IconButton>
                       <IconButton
                         label={uiText("Crop")}
-                        disabled={
-                          multipleItems || selectedLayer?.track === "texts" || !mediaSelection.id || mediaSelection.track === "audio"
-                        }
+                        disabled={!canCrop || !!busy}
                         onClick={() => {
                           setTool("clip");
                           scrollInspector("crop");
-                          player.current?.pause();
-                          setPlaying(false);
-                          setCropping(true);
+                          cropSelection();
                         }}
                       >
                         <Crop size={20} />
                       </IconButton>
                       <IconButton
                         label={uiText("Duplicate")}
-                        disabled={multipleItems || (!selectedLayer && !segment)}
+                        disabled={!canDuplicate || !!busy}
                         onClick={() => {
                           try {
-                            if (
-                              selectedLayer &&
-                              selectedLayer.track !== "segments"
-                            )
-                              change(
-                                layerAction(
-                                  doc,
-                                  selectedLayer.track,
-                                  selectedLayer.id,
-                                  "duplicate",
-                                  playhead,
-                                ),
-                              );
-                            else if (segment)
-                              change(duplicate(doc, segment.id));
+                            change(editTimelineSelection(doc, selection, "duplicate", playhead));
                           } catch (e) {
                             fail(e);
                           }
@@ -5594,13 +5696,7 @@ export default function App({
                       </IconButton>
                       <IconButton
                         label={uiText("Delete")}
-                        disabled={
-                          multipleItems ||
-                          (!selectedLayer && !segment) ||
-                          ((!selectedLayer ||
-                            selectedLayer.track === "segments") &&
-                            doc.segments.length <= 1)
-                        }
+                        disabled={!canDelete || !!busy}
                         onClick={deleteSelection}
                       >
                         <Trash2 size={17} />
@@ -5611,7 +5707,7 @@ export default function App({
                     urls={urls}
                     doc={doc}
                     playhead={playhead}
-                    selected={multipleItems ? "" : primaryItem}
+                    selected={primaryItem}
                     highlighted={highlightedItems}
                     onSeek={(t) => {
                       hasPositionedPlayhead.current = true;

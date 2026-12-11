@@ -71,6 +71,7 @@ export async function quietPauses(
     bounds?: Record<string, AudioWordBound>,
     regions?: AudioRange[],
   ) => void,
+  allowSpeechDetectionAlone = false,
 ) {
   const measured = await prepareAudioEvidence(audio);
   if (!measured) {
@@ -120,7 +121,7 @@ export async function quietPauses(
   const candidates = [
     ...silenceCuts(samples, rate, timed, clip),
     ...(regions
-      ? nonSpeechCuts(samples.length / rate, timed, regions, clip)
+      ? nonSpeechCuts(samples.length / rate, timed, regions, clip, allowSpeechDetectionAlone)
       : []),
   ];
   const spoken = timed.filter((word) => !isNonSpeechMarker(word.text));

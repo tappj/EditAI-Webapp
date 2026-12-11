@@ -118,6 +118,7 @@ import type { AiContext, AiEngine } from "../server/ai-contract.ts";
                     type: "text",
                     text: JSON.stringify({
                       ...data,
+                      sourcePreviews: data.sourcePreviews?.map(({ frames }: any) => ({ frames })),
                       reference: {
                         ...data.reference,
                         frames: data.reference.frames.map((f: any) => ({
@@ -125,6 +126,7 @@ import type { AiContext, AiEngine } from "../server/ai-contract.ts";
                           role: f.role,
                           times: f.times,
                           repeatTransitions: f.repeatTransitions,
+                          sceneOverview: f.sceneOverview,
                         })),
                       },
                     }),
@@ -136,6 +138,16 @@ import type { AiContext, AiEngine } from "../server/ai-contract.ts";
                       detail: "high",
                     },
                   })),
+                  ...(data.sourcePreviews || []).flatMap((sheet: any) => [
+                    { type: "text", text: "Imported source stills, labeled by source index and source seconds." },
+                    {
+                      type: "image_url",
+                      image_url: {
+                        url: "data:image/jpeg;base64," + sheet.base64JPEG,
+                        detail: "high",
+                      },
+                    },
+                  ]),
                 ]
               : JSON.stringify(data),
           },

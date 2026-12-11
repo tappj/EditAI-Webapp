@@ -13,7 +13,7 @@ import {
   type Document,
 } from "@/lib/editor/model";
 import { snapTimelineDelta } from "@/lib/editor/snapping";
-import { gestureEdit, type Track } from "@/lib/editor/timeline";
+import { gestureEdit, gestureTimelineSelection, timelineSelection, type TimelineSelection, type Track } from "@/lib/editor/timeline";
 
 import { IconButton } from "./ui";
 import { TimelineItem } from "./TimelineItem";
@@ -121,6 +121,7 @@ export function EditorTimeline({
     track: Track;
     id: string;
     mode: "start" | "end" | "move";
+    group?: TimelineSelection[];
     x: number;
     y: number;
     width: number;
@@ -448,7 +449,8 @@ export function EditorTimeline({
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
-    onSelect(track, id);
+    const group = highlighted.size > 1 && highlighted.has(id) ? timelineSelection(doc, highlighted) : undefined;
+    if (!group) onSelect(track, id);
     if (mode === "move") seek(e);
     setTrimPreview(
       track === "segments" && mode !== "move" ? { base: doc, id } : null,
@@ -458,6 +460,7 @@ export function EditorTimeline({
       track,
       id,
       mode,
+      group,
       x: e.clientX,
       y: e.clientY,
       width: Math.min(400, e.currentTarget.getBoundingClientRect().width),
@@ -490,6 +493,12 @@ export function EditorTimeline({
             dx / pixels,
             8 / pixels,
           );
+      if (g.group) {
+        g.latest = null;
+        g.latest = gestureTimelineSelection(g.base, g.group, g.mode, delta);
+        setDraft(g.latest);
+        return;
+      }
       g.latest = gestureEdit(g.base, g.track, g.id, g.mode, delta);
       if (g.track !== "segments") {
         const baseLayer = g.base[g.track].find((x) => x.id === g.id)!;
@@ -548,7 +557,8 @@ export function EditorTimeline({
         });
       } else setDraft(g.latest);
     } catch {
-      /* Keep the last valid document during constrained drags. */
+      if (g.group && !g.latest) setDraft(null);
+      /* Keep the last valid document during constrained single-item drags. */
     }
   }
   function finish(e: PointerEvent<HTMLElement>) {
@@ -564,7 +574,7 @@ export function EditorTimeline({
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom;
     if (
-      g?.track === "texts" &&
+      g?.track === "texts" && !g.group &&
       g.mode === "move" &&
       inside &&
       e.type !== "pointercancel" &&
@@ -581,6 +591,8 @@ export function EditorTimeline({
         return;
       }
     }
+    if (g?.group && !g.latest && e.type !== "pointercancel" &&
+        Math.hypot(e.clientX - g.x, e.clientY - g.y) < 3) onSelect(g.track, g.id);
     if (
       g?.latest &&
       g.base === doc &&
@@ -611,13 +623,14 @@ export function EditorTimeline({
         start={start}
         end={end}
         doc={shown}
-        baseDoc={doc}
         urls={urls}
         pixels={pixels}
         selected={marqueePreview ? "" : selected}
         highlighted={(marqueePreview?.ids ?? highlighted).has(id)}
         dragged={dragView?.id === id}
-        editable={highlighted.size < 2}
+        nudge={(delta, mode = "move") => highlighted.size > 1 && highlighted.has(id)
+          ? gestureTimelineSelection(doc, timelineSelection(doc, highlighted), mode, delta)
+          : gestureEdit(doc, track, id, mode, delta)}
         onBegin={begin}
         onMove={move}
         onFinish={finish}

@@ -1,3 +1,4 @@
+import { wavFile } from "./voice.ts";
 import {
   referenceTextObservations,
   type TextObservation,
@@ -7,6 +8,7 @@ import {
   audioEvidence,
   longestReferenceSpeechGap,
   referenceSpeechWindows,
+  referenceShotSamples,
   temporalEvidence,
   type TemporalSample,
 } from "./reference-metrics.ts";
@@ -18,12 +20,14 @@ export type Reference = {
   height: number;
   duration: number | null;
   safePlacement: boolean;
+  speechAudio?: File;
   frames: {
     base64JPEG: string;
     timeSeconds: number | null;
     role?: "detail" | "motion" | "fontGuide";
     times?: number[];
     repeatTransitions?: number;
+    sceneOverview?: true;
   }[];
   textObservations?: TextObservation[];
   temporal?: ReturnType<typeof temporalEvidence>;
@@ -201,11 +205,12 @@ export async function makeReference(
       quietWindows: [],
       quietFraction: null,
     };
-    // Send timing evidence only. Reference audio never needs a transcription job.
+    // Preserve a short mono track locally for explicit speech-matching consent.
     let ac: AudioContext | undefined;
+    let speechAudio: File | undefined;
     try {
       if (duration > 180) throw Error("Audio sampling is limited to three minutes.");
-      ac = new AudioContext();
+      ac = new AudioContext({ sampleRate: 16000 });
       const decoded = await ac.decodeAudioData(await file.arrayBuffer());
       const mono = new Float32Array(decoded.length);
       for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
@@ -216,6 +221,8 @@ export async function makeReference(
       audio = audioEvidence(mono, decoded.sampleRate);
       const detections = audio.status === "silent" ? [] : await speechRegions(mono, decoded.sampleRate);
       if (detections) audio.speechWindows = referenceSpeechWindows(detections, duration).slice(0, 100);
+      if (duration <= 60 && audio.status === "measured" && (!detections || detections.length))
+        speechAudio = wavFile(mono.subarray(0, Math.round(duration * decoded.sampleRate)), decoded.sampleRate, "Reference speech.wav");
     } catch {
       /* Some engines cannot decode an MP4 audio container. */
     } finally {
@@ -332,14 +339,21 @@ export async function makeReference(
       times: Array.from({ length: 6 }, (_, i) => start + i * step),
       tileHeight,
     });
-    const windows = [
+    const shotSamples = duration > 20 ? referenceShotSamples(samples, duration) : [];
+    const overview = Array.from({ length: Math.ceil(shotSamples.length / 6) }, (_, i) => {
+      const times = shotSamples.slice(i * 6, i * 6 + 6);
+      while (times.length < 6) times.push(times.at(-1)!);
+      return { times, tileHeight: 282, sceneOverview: true as const };
+    });
+    const windows: { times: number[]; tileHeight: number; sceneOverview?: true }[] = [
       windowAt(0, 1 / 12, 360),
       windowAt(Math.min(0.46, duration / 3), Math.min(0.19, duration / 8), 360),
       ...centers
-        .slice(0, sceneTimes.length ? 4 : 5)
+        .slice(0, (sceneTimes.length ? 4 : 5) - overview.length)
         .sort((a, b) => a - b)
         .map((center) => windowAt(center - 2.5 / 30, 1 / 30, 240)),
       ...(sceneTimes.length ? [{ times: sceneTimes, tileHeight: 360 }] : []),
+      ...overview,
     ];
     for (const window of windows) {
       const tileScale = Math.min(window.tileHeight / height, 320 / width);
@@ -374,6 +388,7 @@ export async function makeReference(
         role: "motion",
         times,
         repeatTransitions,
+        ...(window.sceneOverview ? { sceneOverview: true } : {}),
       });
     }
     try {
@@ -426,6 +441,7 @@ export async function makeReference(
       frames,
       temporal,
       audio,
+      speechAudio,
       textObservations: await referenceTextObservations(textFrames),
     };
   } finally {

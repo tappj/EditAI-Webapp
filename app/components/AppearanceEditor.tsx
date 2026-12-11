@@ -14,6 +14,7 @@ import { ClipFrames } from "./ClipFrames";
 export function AppearanceEditor({
   value,
   onChange,
+  onEdit,
   mode = "controls",
   url,
   image = false,
@@ -25,6 +26,7 @@ export function AppearanceEditor({
 }: {
   value: Appearance;
   onChange: (value: Appearance) => void;
+  onEdit?: (edit: (value: Appearance) => void) => void;
   mode?: "filters" | "controls" | "adjustments";
   url?: string;
   image?: boolean;
@@ -35,6 +37,7 @@ export function AppearanceEditor({
   onResetCrop?: () => void;
 }) {
   const edit = (fn: (v: Appearance) => void) => {
+    if (onEdit) return onEdit(fn);
     const next = structuredClone(value);
     fn(next);
     onChange(next);
@@ -94,6 +97,7 @@ export function AppearanceEditor({
         <AppearanceEditor
           value={value}
           onChange={onChange}
+          onEdit={onEdit}
           mode="adjustments"
           opacityControl={opacityControl}
           onResetAdjustments={onResetAdjustments}

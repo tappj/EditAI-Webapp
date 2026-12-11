@@ -1445,6 +1445,53 @@ test("overlay and imported audio appear in actual exported media", async ({
   await expect(page.getByRole("status")).toContainText("MP4 exported");
 });
 
+test("audio library fits three cards per row and shows newest imports first", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await authenticated(page);
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles("outputs/fixture.mp4");
+  await sendUploadWithoutAutomaticEdits(page);
+  await page.getByRole("button", { name: "Audio workspace", exact: true }).click();
+
+  const cards = page.locator(".studio-library-audio > .source-grid .source-card");
+  const titles = cards.locator("strong");
+  const buffer = await readFile("outputs/music.wav");
+  const names = Array.from({ length: 4 }, (_, index) =>
+    `Voice recording ${index + 1} with a long filename.wav`);
+  for (const [index, name] of names.entries()) {
+    await page.getByRole("button", { name: "Import audio", exact: true }).click({ noWaitAfter: true });
+    await page.locator("input[type=file]").nth(1).setInputFiles({ name, mimeType: "audio/wav", buffer });
+    await expect(cards).toHaveCount(index + 1);
+    await expect(page.locator(".operation-status")).toHaveCount(0);
+  }
+
+  await expect(titles).toHaveText(names.toReversed());
+  await expect(titles.first()).toHaveAttribute("title", names[3]);
+  const layout = () => cards.evaluateAll(items => items.map(item => {
+    const card = item.getBoundingClientRect();
+    const label = item.querySelector("strong")!;
+    const preview = item.querySelector(".source-preview")!.getBoundingClientRect();
+    return {
+      top: card.top,
+      right: card.right,
+      gridRight: item.parentElement!.getBoundingClientRect().right,
+      labelRight: label.getBoundingClientRect().right,
+      previewRight: preview.right,
+      ellipsis: getComputedStyle(label).textOverflow,
+    };
+  }));
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 950 });
+    const [first, second, third, fourth] = await layout();
+    expect(second.top).toBe(first.top);
+    expect(third.top).toBe(first.top);
+    expect(fourth.top).toBeGreaterThan(first.top);
+    expect(third.right).toBeLessThanOrEqual(third.gridRight + 1);
+    expect(first.labelRight).toBeLessThanOrEqual(first.previewRight + 1);
+    expect(first.ellipsis).toBe("ellipsis");
+  }
+});
+
 test("reuse shows unique media from all edits and confirms imports", async ({ page }) => {
   await authenticated(page);
   let uploads = 0;

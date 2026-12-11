@@ -1033,3 +1033,26 @@ The fixed-clock desktop QA run 48646848557 passed on macOS and Windows.
 The guarded publisher made v1.0.7 public. The notarized DMG, update ZIP,
 updater metadata, and blockmap match the signing verifier’s hashes. The
 installed-to-next-version update flow was outside this run.
+
+## December 11, 2026 — Mac 1.0.8
+
+Developer ID signing, Apple notarization, ticket stapling and Gatekeeper
+passed for the app and its branded disk image. The macOS assembly job
+`48882300788` used the verified signed ZIP. The mounted DMG, ZIP and installed
+app had the same application archive SHA-256. The previous installation was
+preserved in `outputs/eva-release-check/mac-before`.
+
+The installed app passed the genuine account gate, real export, local speech
+detection, upload review, editor motion and text controls, and background
+window behavior. The acceptance test selected the remaining clip after
+deletion before asserting its volume control. Separate installed UI fixtures
+passed for savings, Eva and Settings, and the GIF check verified a still
+timeline poster alongside animated preview and center snapping. The scoped
+Eva pause cut and Undo passed on the signed build. Browser test fixtures and
+the installed UI fixtures do not establish provider connectivity.
+
+The Mac branch QA job and both Windows QA jobs passed. The separate PR
+macOS ad-hoc bundle reported a resource-seal error, including on retry. The
+tested PR merge and branch source trees matched. The signed production
+bundle, installer and installed copy passed strict signature verification.
+The public v1.0.8 installer and 1.0.8 updater manifest resolved successfully.

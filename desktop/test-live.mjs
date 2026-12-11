@@ -580,6 +580,7 @@ try {
     await expect(
       page.getByRole("button", { name: "Open EditAI chat" }),
     ).toHaveCSS("border-bottom-color", "rgba(0, 0, 0, 0)");
+    await page.locator(".main-row .timeline-clip").first().click();
     await page.getByRole("button", { name: "Clip", exact: true }).click();
     await expect(
       page.getByRole("spinbutton", { name: "Volume value", exact: true }),

@@ -4677,3 +4677,28 @@ The fixture now uses a fixed clock.
 
 The website download manifest now lists the signed, notarized and installed-tested
 Mac 1.0.7 release. The fixed-clock macOS and Windows QA run also passed.
+
+## December 11, 2026 — EditAI 1.0.8 reference editing and timeline sync
+
+GitHub PR #13 merged the release into main at `61f2988`. Sites version 226
+published the matching source tree at editai.it.com. Typechecking, 192 unit
+tests, 45 desktop contract tests, and both builds passed. The focused local
+Chromium and WebKit cases verified group dragging and common tools, GIF
+timeline posters with animated preview and export, preview dragging, and Eva
+reference workflows. On production, the seven focused tests passed in
+WebKit. Chromium passed six on the first run and the GIF case on a fresh load
+after the original page failed to initialize. Hosted editor tests used
+fixture authentication and model replies. The public Publik gate responded
+separately with the sign-in action. The live homepage and sign-in installer
+links all pointed to the verified 1.0.8 DMG.
+
+On the installed Mac build, a single Eva request removed measured pauses
+from the first three copies of a synthetic speech clip. The fourth stayed
+intact and one Undo restored the original timeline. Timeline model checks
+verified that audio, overlays, manual titles, and word-linked captions
+stayed synchronized after trimming or deleting earlier footage. A real
+earlier reference-matching run on all 24 Jadon clips produced a 36.98-second
+edit from one dictated prompt. It reproduced two of the three late effects
+beats with muted cutaways. The third beat and some framing and typography
+differed from the reference. The export and comparison are in the local
+`Tests/outputs/jadon-eva` folder.

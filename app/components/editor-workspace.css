@@ -3178,3 +3178,8 @@ html.preview-rotating * {
   min-width: 58px;
   justify-content: center;
 }
+.is-editor .editor[data-pointer-focus]
+  :is(button, a, input, select, textarea, .sequence-item, .sequence-seek):focus-visible,
+.is-editor .editor[data-pointer-focus] .chat-panel form:focus-within {
+  outline: none;
+}

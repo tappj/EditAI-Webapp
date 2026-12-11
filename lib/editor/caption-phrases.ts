@@ -95,7 +95,7 @@ export function referenceCaptionPhrases(
     return {
       ...d,
       texts: [
-        ...d.texts.filter((t) => t.kind !== "caption" && !t.anchor),
+        ...d.texts.filter((t) => (t.kind !== "caption" && !t.anchor) || t.anchor?.audioSourceId),
         ...captions,
       ],
     };

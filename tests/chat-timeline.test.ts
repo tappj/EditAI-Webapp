@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyCuts, nonSpeechCuts, newDocument, newSegment } from "../lib/editor/model.ts";
+import { applyCuts, captions, nonSpeechCuts, newDocument, newSegment, textTiming } from "../lib/editor/model.ts";
 import { deleteTimelineSelection, gestureTimelineSelection, gestureEdit, type TimelineSelection } from "../lib/editor/timeline.ts";
 import { asksForAutomaticCut, needsCutEvidence, pauseCutScope } from "../lib/editor/chat-cut.ts";
 
@@ -47,4 +47,31 @@ test("audio and overlays follow footage through early trims, deletion and group 
   assert.deepEqual(moved.segments.map(({ id }) => id), [d.segments[1].id, d.segments[2].id, d.segments[0].id, d.segments[3].id]);
   assert.equal(moved.audio[0].start, 7);
   assert.equal(moved.overlays[0].start, 7.5);
+});
+
+test("captions from a legacy voice recording follow its trimmed and retimed audio clip", () => {
+  const d = newDocument();
+  const video = { id: crypto.randomUUID(), name: "footage.mp4", duration: 12, width: 720, height: 1280, mime: "video/mp4", kind: "video" as const };
+  const voice = { ...video, id: crypto.randomUUID(), name: "Voice recording 2-00.wav", mime: "audio/wav", kind: "audio" as const };
+  d.sources = [video, voice, { ...voice, id: crypto.randomUUID(), name: "music.wav" }];
+  d.segments = [newSegment(0, 12)];
+  d.audio = [1, 2].map((sourceIndex, lane) => ({
+    id: crypto.randomUUID(), sourceIndex, lane, sourceStart: 1, speed: 2,
+    start: 4, end: 7, volume: 1, fadeIn: 0, fadeOut: 0,
+  }));
+  d.words = [
+    { id: "video", clip: 0, start: 1, end: 1.5, text: "Dialogue." },
+    { id: "voice", clip: 1, start: 2, end: 2.5, text: "Voiceover." },
+    { id: "music", clip: 2, start: 2, end: 2.5, text: "Lyrics." },
+  ];
+  const captioned = captions(d);
+  assert.deepEqual(captioned.texts.map(({ text }) => text), ["Dialogue.", "Voiceover."]);
+  const [speech, narration] = captioned.texts;
+  assert.deepEqual(narration.wordIds, ["voice"]);
+  assert.equal(textTiming(captioned, narration).start, 4.49);
+  const shifted = gestureEdit(captioned, "audio", d.audio[0].id, "move", 1);
+  assert.equal(textTiming(shifted, narration).start, 5.49);
+  const cut = applyCuts(captioned, [{ clip: 0, start: 0, end: 2 }]);
+  assert.equal(textTiming(cut, narration).start, 2.49);
+  assert.deepEqual(captions(captioned, "single", true).texts[0], speech);
 });

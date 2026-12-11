@@ -4702,3 +4702,19 @@ edit from one dictated prompt. It reproduced two of the three late effects
 beats with muted cutaways. The third beat and some framing and typography
 differed from the reference. The export and comparison are in the local
 `Tests/outputs/jadon-eva` folder.
+
+## December 11, 2026 — EditAI 1.0.9 audio library
+
+GitHub PR #14 merged the release into main at `29772d6`. Sites version 227
+deployed that same tree. The public JavaScript and CSS for the audio library
+matched the tested archive. Chromium and WebKit passed the audio library
+regression locally and on the production domain after rollout. The test
+covered three cards per row at desktop and narrow widths, contained
+filenames and newest-first imports. Local reuse coverage, typechecking, 192
+unit tests, 45 desktop contract tests and both builds passed. Browser editor
+checks used fixture authentication. The public sign-in gate was checked
+separately.
+
+The signed Apple silicon 1.0.9 installer and updater were published after
+installed-app acceptance. See the desktop verification record for the
+notarization and installed import checks.

@@ -294,6 +294,8 @@ export function layerAction(
       items.findIndex((x) => x.id === id),
       1,
     );
+    if (track === "audio")
+      d.texts = d.texts.filter((text) => text.anchor?.segmentId !== id || !text.anchor.audioSourceId);
     return validate(d);
   }
   if (track === "texts") {
@@ -335,6 +337,15 @@ export function layerAction(
       audio.lane = lane;
     }
     d.audio.push(audio);
+    const linked = d.texts.filter((text) => text.anchor?.audioSourceId && text.anchor.segmentId === id);
+    for (const text of linked) {
+      const anchor = text.anchor!;
+      if (action === "split" && anchor.end <= audio.sourceStart) continue;
+      d.texts.push({ ...text, id: crypto.randomUUID(), anchor: {
+        ...anchor, segmentId: audio.id, start: Math.max(anchor.start, audio.sourceStart),
+      } });
+    }
+    return fitLayers(d);
   }
   return validate(d);
 }

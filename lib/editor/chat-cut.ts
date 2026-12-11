@@ -22,3 +22,14 @@ export function pauseCutScope(prompt: string, clipCount: number) {
 export function asksForAutomaticCut(prompt: string) {
   return /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:run\s+(?:an?\s+)?)?auto[ -]?cut(?:\s+(?:this|my|the)\s+(?:video|footage|edit))?[.?!]*$/i.test(prompt.trim());
 }
+
+export function requestsSpeechCaptions(prompt: string) {
+  return !/\b(?:(?:don't|do not|never)\s+(?:add|generate|create)|(?:no|without))\s+(?:any\s+)?(?:captions?|subtitles?)\b/i.test(prompt) &&
+    /\b(?:(?:add|generate|create|make|put)\b[^.!?]{0,45}\b(?:captions?|subtitles?)|(?:caption|subtitle)\s+(?:my|the|this|all))\b/i.test(prompt);
+}
+
+export function requestsVoiceCaptions(prompt: string) {
+  return requestsSpeechCaptions(prompt) &&
+    /\b(?:voice[ -]?overs?|voice[ -]record(?:ed|ings?)|recorded (?:audio|voice|narration)|recordings?|narration)\b/i.test(prompt) &&
+    !/\b(?:both|all speech|entire edit)\b/i.test(prompt);
+}

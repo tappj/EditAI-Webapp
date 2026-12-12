@@ -10,7 +10,7 @@ import {
   type Segment,
 } from "./model.ts";
 export type MediaTrack = "segments" | "audio" | "overlays";
-export type MediaDrop = { track: MediaTrack; time: number; lane?: number };
+export type MediaDrop = { track: MediaTrack; time: number; lane?: number; redirected?: boolean };
 export function insertionIndex(doc: Document, time: number) {
   let offset = 0;
   for (let i = 0; i < doc.segments.length; i++) {

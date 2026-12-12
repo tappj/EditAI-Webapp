@@ -28,7 +28,7 @@ export type DesktopBridge = {
     width: number,
     height: number,
     fps: number,
-  ): Promise<{ id: string; mode: "native" | "frames" }>;
+  ): Promise<{ id: string; mode: "native" | "frames"; fps: number }>;
   exportFrame(job: string, png: ArrayBuffer): Promise<void>;
   finishExport(job: string): Promise<void>;
   cancelExport(job: string): Promise<void>;

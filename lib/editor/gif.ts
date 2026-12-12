@@ -7,10 +7,10 @@ export function isGif(mime: string | undefined, name: string) {
 
 // Canvas normally samples the first frame of an animated <img>. Compose frames
 // explicitly on the timeline clock so seeking, pausing and export agree.
-export async function loadGif(url: string) {
-  const response = await fetch(url);
-  if (!response.ok) throw Error("This GIF could not be opened.");
-  const bytes = new Uint8Array(await response.arrayBuffer());
+export async function loadGif(source: string | Blob) {
+  const data = typeof source === "string" ? await fetch(source) : source;
+  if (data instanceof Response && !data.ok) throw Error("This GIF could not be opened.");
+  const bytes = new Uint8Array(await data.arrayBuffer());
   const reader = new GifReader(bytes);
   const { width, height } = reader;
   if (!width || !height || width * height > 16_777_216 || !reader.numFrames())

@@ -4718,3 +4718,17 @@ separately.
 The signed Apple silicon 1.0.9 installer and updater were published after
 installed-app acceptance. See the desktop verification record for the
 notarization and installed import checks.
+
+## December 11, 2026 — EditAI 1.0.10 voice captions and editor focus
+
+PR #15 merged the release into main at `e6b12bc`. Sites version 228 deployed
+the matching tree. The live editor JavaScript matched the staged archive.
+Both Chromium and WebKit passed the public voice caption and click-away
+playback checks. Browser tests used fixture authentication and
+transcription. The public sign-in gate responded separately.
+
+Typechecking, 193 unit tests, 45 desktop contract tests and both builds
+passed. Six focused cases passed locally in each browser, covering the two
+fixes, group selection and text behavior. The installed, signed Mac 1.0.10
+passed the same focused checks and its broader acceptance suite. The
+public installer and updater metadata are available.

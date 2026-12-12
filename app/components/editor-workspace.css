@@ -2389,6 +2389,25 @@
   width: 26px;
   height: 26px;
 }
+.source-audio-play {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+}
+.source-audio-play:hover:not(:disabled) {
+  background: var(--accent);
+}
+.audio-drag-icon {
+  position: fixed;
+  top: 0;
+  left: -50px;
+  pointer-events: none;
+}
 .timeline-drop-marker {
   bottom: auto;
   width: 3px;
@@ -3182,4 +3201,62 @@ html.preview-rotating * {
   :is(button, a, input, select, textarea, .sequence-item, .sequence-seek):focus-visible,
 .is-editor .editor[data-pointer-focus] .chat-panel form:focus-within {
   outline: none;
+}
+.fullscreen-preview-controls {
+  display: none;
+}
+.canvas-stage:fullscreen .fullscreen-preview-controls {
+  position: absolute;
+  z-index: 30;
+  inset-inline: 0;
+  bottom: clamp(14px, 4vh, 32px);
+  margin-inline: auto;
+  width: min(620px, calc(100% - 28px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border: 1px solid #ffffff32;
+  border-radius: 12px;
+  background: #101216eb;
+  color: #fff;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.canvas-stage:fullscreen .fullscreen-preview-controls[data-visible],
+.canvas-stage:fullscreen .fullscreen-preview-controls[data-keyboard]:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+.canvas-stage:fullscreen:not([data-fullscreen-cursor]),
+.canvas-stage:fullscreen:not([data-fullscreen-cursor]) * {
+  cursor: none;
+}
+.fullscreen-preview-controls button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 6px;
+}
+.fullscreen-preview-controls button:hover {
+  background: #ffffff24;
+}
+.fullscreen-preview-controls input {
+  flex: 1;
+  min-width: 0;
+  accent-color: #c4e0ff;
+}
+.fullscreen-preview-controls span {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas-stage:fullscreen .fullscreen-preview-controls {
+    transition: none;
+  }
 }

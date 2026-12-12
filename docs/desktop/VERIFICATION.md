@@ -1073,3 +1073,25 @@ passed. The ad-hoc Mac PR job reproduced the resource-seal error documented
 for 1.0.8. The identical branch source passed its Mac QA job, both Windows
 jobs passed, and the signed production build passed independent acceptance.
 The public installer and 1.0.9 updater manifest both resolved.
+
+## December 11, 2026 — Mac 1.0.10
+
+The Apple silicon 1.0.10 application and DMG passed Developer ID signing,
+Apple notarization, ticket stapling and Gatekeeper. CI run `48897984520`
+assembled the installer from the signed ZIP. The mounted installer and
+installed app matched its archive. The previous installation was preserved
+under `outputs/studio-release/mac-before`.
+
+Installed acceptance passed the genuine account gate, real export, local
+speech detection and media/editor UI checks. The in-app recorder produced
+audio and native WAV extraction fed the Publik upload and job workflow with a
+fixture transcript. Generated captions used the recording's source and
+timeline times. A separate installed check confirmed that the extra
+pointer focus clears inside the timeline and that Space plays and pauses
+without changing clip selection controls. This fixture does not measure
+speech recognition accuracy on the owner's recordings.
+
+The ad-hoc macOS PR job reproduced the resource-seal error documented for
+1.0.9. The branch Mac job and both Windows jobs passed, and the signed
+production installer passed independent installed acceptance. The public
+DMG and 1.0.10 updater manifest both resolved.

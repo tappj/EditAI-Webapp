@@ -11,7 +11,7 @@ import {
   canEncodeVideo,
 } from "mediabunny";
 import type { Player } from "./media";
-import { ffmpeg, cancelFFmpeg } from "./media";
+import { ffmpeg, cancelFFmpeg, openEngineInput } from "./media";
 import { atTime, audioSourceIndex, duration } from "./model";
 import { effectiveFades } from "./motion";
 
@@ -22,6 +22,7 @@ export async function offlineExport(
   fps: number,
   progress: (n: number) => void,
   signal: AbortSignal,
+  blobs: ReadonlyMap<number, Blob>,
 ) {
   const { width, height } = player.canvas;
   if (!(await canEncodeVideo("avc", { width, height }))) return null;
@@ -37,8 +38,8 @@ export async function offlineExport(
     quality: QUALITY_HIGH,
   });
   output.addVideoTrack(video, { frameRate: fps });
-  const oldTime = player.time,
-    files: string[] = [];
+  const oldTime = player.time;
+  const opened: Awaited<ReturnType<typeof openEngineInput>>[] = [];
   const id = "export-" + crypto.randomUUID();
   let engine: Awaited<ReturnType<typeof ffmpeg>> | undefined;
   const cancel = () => {
@@ -52,23 +53,13 @@ export async function offlineExport(
     player.exporting = true;
     await player.init();
     await document.fonts.ready;
-    const indexes = new Set(
-      [...player.doc.segments, ...player.doc.audio, ...player.doc.overlays].flatMap(
-        (clip) => [clip.sourceIndex, audioSourceIndex(player.doc, clip)],
-      ),
-    );
     const audioIndexes = new Set<number>();
-    for (const index of indexes) {
+    for (const [index, blob] of blobs) {
       signal.throwIfAborted();
       const source = player.doc.sources[index];
       if (source.kind === "image") continue;
-      const response = await fetch(player.urls[source.id], { signal });
-      if (!response.ok)
-        throw Error(
-          "The original media could not be read. Reopen the project and retry.",
-        );
       const input = new Input({
-        source: new BlobSource(await response.blob()),
+        source: new BlobSource(blob),
         formats: ALL_FORMATS,
       });
       inputs.set(index, input);
@@ -144,7 +135,7 @@ export async function offlineExport(
     }
     video.close();
     await output.finalize();
-    const encoded = new Uint8Array(target.buffer!);
+    const encoded = new Blob([target.buffer!], { type: "video/mp4" });
     // Mix original audio independently, preserving speed, volume, fades and
     // overlapping layers, without a second lossy video encode.
     const layers: {
@@ -185,24 +176,15 @@ export async function offlineExport(
     const audible = layers.filter(
       (a) => audioIndexes.has(a.index) && a.volume > 0,
     );
-    if (!audible.length) return new Blob([encoded], { type: "video/mp4" });
+    if (!audible.length) return encoded;
     signal.throwIfAborted();
     engine = await ffmpeg();
-    const name = id + ".mp4",
-      out = id + "-final.mp4";
-    files.push(name, out);
-    await engine.writeFile(name, encoded);
+    signal.throwIfAborted();
+    opened.push(await openEngineInput(engine, encoded, id + ".mp4", true));
     const audioSources = [...new Set(audible.map((a) => a.index))];
     for (const index of audioSources) {
-      const name = id + "-" + index;
-      files.push(name);
-      const response = await fetch(player.urls[player.doc.sources[index].id], {
-        signal,
-      });
-      await engine.writeFile(
-        name,
-        new Uint8Array(await response.arrayBuffer()),
-      );
+      signal.throwIfAborted();
+      opened.push(await openEngineInput(engine, blobs.get(index)!, id + "-" + index, true));
     }
     const filters = audible.map((a, i) => {
       let speed = a.speed;
@@ -225,9 +207,7 @@ export async function offlineExport(
         `amix=inputs=${audible.length}:normalize=0,apad,atrim=duration=${total}[mix]`,
     );
     const status = await engine.exec([
-      "-i",
-      name,
-      ...audioSources.flatMap((i) => ["-i", id + "-" + i]),
+      ...opened.flatMap(({ path }) => ["-i", path]),
       "-filter_complex",
       filters.join(";"),
       "-map",
@@ -244,14 +224,14 @@ export async function offlineExport(
       String(total),
       "-movflags",
       "+faststart",
-      out,
+      id + "-final.mp4",
     ]);
     signal.throwIfAborted();
     if (status !== 0)
       throw Error("Audio encoding failed. Your edit is saved; retry export.");
     progress(1);
     return new Blob(
-      [new Uint8Array((await engine.readFile(out)) as Uint8Array)],
+      [new Uint8Array((await engine.readFile(id + "-final.mp4")) as Uint8Array)],
       { type: "video/mp4" },
     );
   } finally {
@@ -261,8 +241,8 @@ export async function offlineExport(
     for (const input of inputs.values()) input.dispose();
     if (output.state !== "finalized" && output.state !== "canceled")
       await output.cancel().catch(() => {});
-    if (engine)
-      for (const name of files) await engine.deleteFile(name).catch(() => {});
+    for (const input of opened) await input.close();
+    await engine?.deleteFile(id + "-final.mp4").catch(() => {});
     player.exportFrames = undefined;
     player.exporting = false;
     player.seek(oldTime);

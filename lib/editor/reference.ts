@@ -205,7 +205,7 @@ export async function makeReference(
       quietWindows: [],
       quietFraction: null,
     };
-    // Preserve a short mono track locally for explicit speech-matching consent.
+    // Keep a short mono track local until a consented Eva request needs it.
     let ac: AudioContext | undefined;
     let speechAudio: File | undefined;
     try {

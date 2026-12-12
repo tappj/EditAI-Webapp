@@ -322,17 +322,21 @@ async function startDesktop() {
         event.preventDefault();
     });
     const ses = window.webContents.session;
-    ses.setPermissionRequestHandler((contents, permission, callback) =>
+    ses.setPermissionRequestHandler((contents, permission, callback, details) =>
       callback(
         contents === window.webContents &&
           contents.getURL() === appOrigin + "/" &&
-          ["media", "clipboard-sanitized-write"].includes(permission),
+          (["media", "clipboard-sanitized-write"].includes(permission) ||
+            (permission === "fullscreen" && ready && details?.isMainFrame &&
+              details.requestingUrl === appOrigin + "/")),
       ),
     );
     ses.setPermissionCheckHandler(
-      (contents, permission) =>
+      (contents, permission, origin, details) =>
         contents === window.webContents &&
-        ["media", "clipboard-sanitized-write"].includes(permission),
+        (["media", "clipboard-sanitized-write"].includes(permission) ||
+          (permission === "fullscreen" && ready && details?.isMainFrame &&
+            origin === appOrigin && contents.getURL() === appOrigin + "/")),
     );
     const csp =
       "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'";

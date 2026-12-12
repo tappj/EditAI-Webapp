@@ -218,6 +218,7 @@ import { UploadFlow } from "./components/UploadFlow";
 import { Recorder } from "./components/Recorder";
 import { Batch } from "./components/Batch";
 import { MotionControls } from "./components/MotionControls";
+import { FullscreenPreviewControls } from "./components/FullscreenPreviewControls";
 import { TimelineResizeHandle } from "./components/TimelineResizeHandle";
 import { ColorPicker } from "./components/ColorPicker";
 import { TextStyleEditor } from "./components/TextStyleEditor";
@@ -236,7 +237,7 @@ import { EditorTimeline } from "./components/EditorTimeline";
 import { copyItem, pasteItem, type EditorCopy } from "@/lib/editor/clipboard";
 import {
   fitLayers, layerAction, timelineSelection, selectionTiming, canDeleteSelection,
-  deleteTimelineSelection, canSplitSelection, editTimelineSelection, type Track,
+  deleteTimelineSelection, canSplitSelection, editTimelineSelection, type TimelineSelection, type Track,
 } from "@/lib/editor/timeline";
 import { CLEAN_AUDIO_VERSION } from "@/lib/editor/audio-cleanup";
 import { warmSpeechDetector } from "@/lib/editor/speech-regions";
@@ -461,6 +462,8 @@ export default function App({
       id: string;
     } | null>(null),
     [selectedText, setSelectedText] = useState(""),
+    [inspectorItem, setInspectorItem] = useState<TimelineSelection | null>(null),
+    [revealTimelineItem, setRevealTimelineItem] = useState<string>(),
     [onlySelectedText, setOnlySelectedText] = useState(false),
     [captionStyleOpen, setCaptionStyleOpen] = useState(true),
     [helpOpen, setHelpOpen] = useState(false),
@@ -887,6 +890,7 @@ export default function App({
   const [blockedAuthURL, setBlockedAuthURL] = useState("");
   const recordingDirty = useRef(false);
   const lastPlayheadPaint = useRef(0);
+  const previewStage = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null),
     extraInput = useRef<HTMLInputElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
@@ -921,7 +925,8 @@ export default function App({
   }, []);
   const getPlaybackTime = useCallback(() => player.current?.time || 0, []);
   const [reference, setReference] = useState<Reference | null>(null);
-  const [previewReference, setPreviewReference] = useState<Reference | null>(null);
+  const [referenceLoad, setReferenceLoad] = useState<{ name: string; error?: string } | null>(null);
+  const referenceRequest = useRef<symbol | null>(null);
   const referenceSpeech = useRef(new WeakMap<Reference, {
     id?: string;
     words?: ReturnType<typeof normalizeTranscript>;
@@ -933,12 +938,13 @@ export default function App({
     const el = chatMessagesRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, tool, editorPanel, chatWorking]);
+  const primaryItem = selectedLayer?.id || selectedText || selected;
   const doc = project?.document,
     total = doc ? duration(doc) : 0,
     segment = doc?.segments.find((s) => s.id === selected),
-    textLayer = doc?.texts.find((t) => t.id === selectedText);
+    textLayer = doc?.texts.find((t) => t.id === (selectedText ||
+      (!primaryItem && inspectorItem?.track === "texts" ? inspectorItem.id : "")));
   const manualTextSelected = !!textLayer && !isCaptionLayer(textLayer);
-  const primaryItem = selectedLayer?.id || selectedText || selected;
   const multipleItems = highlightedItems.size > 1;
   const selection = doc ? timelineSelection(doc, multipleItems ? highlightedItems : new Set([primaryItem])) : [];
   const allText = multipleItems && selection.every(({ track }) => track === "texts");
@@ -961,16 +967,20 @@ export default function App({
   const cleanupApplied = canCleanup && cleanupClips.every((clip) => clip.audioCleanup && clip.audioCleanupVersion === CLEAN_AUDIO_VERSION);
   useEffect(() => {
     setHighlightedItems(new Set());
+    setInspectorItem(null);
     hasPositionedPlayhead.current = false;
   }, [project?.id, screen]);
   const individualTextStyle = textLayer && (allText || manualTextSelected || onlySelectedText);
+  const inspectorMedia = !primaryItem && inspectorItem?.track !== "texts" ? inspectorItem : null;
   const mediaSelection: {
     track: "segments" | "audio" | "overlays";
     id: string;
   } =
     selectedLayer?.track === "audio" || selectedLayer?.track === "overlays"
       ? { track: selectedLayer.track, id: selectedLayer.id }
-      : { track: "segments", id: segment?.id || "" };
+      : inspectorMedia && inspectorMedia.track !== "texts"
+        ? { track: inspectorMedia.track, id: inspectorMedia.id }
+        : { track: "segments", id: segment?.id || "" };
   function closeCrop() {
     setCropping(false);
     if (player.current && doc) {
@@ -1590,7 +1600,7 @@ export default function App({
   }
   function updateTextStyle(values: Partial<TextLayer>) {
     patch((d) => {
-      const selected = d.texts.find((t) => t.id === selectedText);
+      const selected = d.texts.find((t) => t.id === textLayer?.id);
       const applyToCaptions =
         !multipleItems && !onlySelectedText && (!selected || isCaptionLayer(selected));
       const style = Object.fromEntries(
@@ -1599,7 +1609,7 @@ export default function App({
         ),
       );
       for (const t of d.texts.filter(
-        (t) => multipleItems ? highlightedItems.has(t.id) : t.id === selectedText || (applyToCaptions && isCaptionLayer(t)),
+        (t) => multipleItems ? highlightedItems.has(t.id) : t.id === selected?.id || (applyToCaptions && isCaptionLayer(t)),
       ))
         Object.assign(t, style);
       if (applyToCaptions) d.captionStyle = { ...d.captionStyle, ...style };
@@ -1644,16 +1654,20 @@ export default function App({
           : editorPanel === "overlays"
             ? "overlays"
             : "segments";
-      change(
-        placeSource(
-          structuredClone(doc),
-          index,
-          drop || { track, time: track === "segments" ? total : playhead },
-        ),
+      const next = placeSource(
+        structuredClone(doc),
+        index,
+        drop || { track, time: track === "segments" ? total : playhead },
       );
+      change(next);
+      if (drop?.redirected) revealDroppedLayer(next, drop);
     } catch (e) {
       fail(e);
     }
+  }
+  function revealDroppedLayer(next: Document, drop: MediaDrop) {
+    const item = drop.track === "audio" ? next.audio.at(-1) : next.overlays.at(-1);
+    if (item) setRevealTimelineItem(item.id);
   }
   const reuseFingerprints = useRef(new Map<string, { bytes: number; digest: string }>());
   const readReusableMedia = useCallback(async (source: Source, signal: AbortSignal) => {
@@ -1764,7 +1778,7 @@ export default function App({
     }
   }
   function cropSelection() {
-    if (!doc || !canCrop || busy) return;
+    if (!doc || (!canCrop && (!inspectorMedia?.id || inspectorMedia.track === "audio")) || busy) return;
     player.current?.pause();
     setPlaying(false);
     const anchor = selection.find(({ id }) => id === primaryItem);
@@ -1809,10 +1823,24 @@ export default function App({
   }
   function clearTimelineSelection() {
     closeCrop();
+    rememberInspectorItem();
     setSelected("");
     setSelectedLayer(null);
     setSelectedText("");
     setHighlightedItems(new Set());
+  }
+  function rememberInspectorItem() {
+    const item = selection.find(({ id }) => id === primaryItem);
+    if (item) setInspectorItem(item);
+  }
+  function selectInspectorFor(tracks: Track[]) {
+    const next = tracks.every((track) => track === "texts") ? "captions" :
+      tool === "filter" && tracks.every((track) => track === "segments" || track === "overlays")
+        ? "filter" : "clip";
+    if (next !== tool) {
+      setTool(next);
+      scrollInspector();
+    }
   }
   function selectTimelineItems(ids: Iterable<string>, primary?: string, timeline = doc) {
     if (!timeline) return;
@@ -1825,13 +1853,12 @@ export default function App({
     }
     setHighlightedItems(group.size > 1 ? group : new Set());
     closeCrop();
-    scrollInspector();
     player.current?.pause();
     setPlaying(false);
     setSelectedLayer({ track, id });
     if (track === "segments") setSelected(id);
     setSelectedText(track === "texts" ? id : "");
-    setTool(track === "texts" ? "captions" : "clip");
+    selectInspectorFor(timelineSelection(timeline, group).map(({ track }) => track));
   }
   function selectTimeline(track: Track, id: string, selection?: "toggle" | "range") {
     if (!doc) return;
@@ -1927,6 +1954,15 @@ export default function App({
       player.current.play();
       setPlaying(true);
     }
+  }
+  function seekPreview(time: number, pause = true) {
+    hasPositionedPlayhead.current = true;
+    if (pause) {
+      player.current?.pause();
+      setPlaying(false);
+    }
+    player.current?.seek(time);
+    setPlayhead(time);
   }
   async function choose(choice: string) {
     try {
@@ -2046,20 +2082,37 @@ export default function App({
       current?.id === p.id ? { ...current, isNew: false } : current,
     );
   }
-  async function loadProjectMedia(source: Source) {
+  async function loadProjectMedia(source: Source, signal = activeSignal) {
     const owner = remoteOwner.current;
+    const checkOwner = () => {
+      signal?.throwIfAborted();
+      if (owner !== remoteOwner.current) throw Error("Open the edit from the account that owns it.");
+    };
     const local = await loadMedia(source.id);
+    checkOwner();
     if (local) return local;
-    const response = await fetch("/api/assets/" + source.id, { signal: activeSignal });
-    if (!response.ok)
-      throw Error(`The source “${source.name}” is missing. Restore its original file on this device.`);
-    const signal = activeSignal;
-    signal?.throwIfAborted();
-    if (owner !== remoteOwner.current) throw Error("Open the edit from the account that owns it.");
-    const media = await saveDownloadedMedia(source.id, response);
-    signal?.throwIfAborted();
-    if (owner !== remoteOwner.current) throw Error("Open the edit from the account that owns it.");
-    return media;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      checkOwner();
+      let response: Response | undefined;
+      try {
+        response = await fetch("/api/assets/" + source.id, { signal });
+        checkOwner();
+        if (response.ok) {
+          const media = await saveDownloadedMedia(source.id, response);
+          checkOwner();
+          return desktop() ? (await loadMedia(source.id)) ?? media : media;
+        }
+      } catch (error) {
+        checkOwner();
+        if (!(error instanceof TypeError) &&
+            !(error instanceof Error && error.message === "The original media transfer was interrupted."))
+          throw error;
+      }
+      if (response && response.status < 500 && response.status !== 408 && response.status !== 429 && !response.ok)
+        throw Error(`The source “${source.name}” is missing. Restore its original file on this device.`);
+      await response?.body?.cancel().catch(() => {});
+    }
+    throw Error(`Couldn’t download “${source.name}”. Check your connection and retry.`);
   }
   async function retryPreview() {
     const current = player.current;
@@ -2109,7 +2162,7 @@ export default function App({
       setFuture([]);
       setSummary(null);
       setMessages([]);
-      setReference(null);
+      clearReference();
       setPrompt("");
       promptRecall.current = null;
       setScreen("editor");
@@ -2207,7 +2260,7 @@ export default function App({
         setFuture([]);
         setSummary(null);
         setMessages([]);
-        setReference(null);
+        clearReference();
         setPrompt("");
         promptRecall.current = null;
         setScreen(kind === "transcript" ? "transcript" : "analysis");
@@ -2311,7 +2364,7 @@ export default function App({
           setFuture([]);
           setSummary(null);
           setMessages([]);
-          setReference(null);
+          clearReference();
           setPrompt("");
           promptRecall.current = null;
         }
@@ -2744,6 +2797,7 @@ export default function App({
       setUrls(next);
       persistedProject.current = current;
       change(d, current);
+      if (drop?.redirected) revealDroppedLayer(d, drop);
       await saveProject(current);
       const addedIndex = d.sources.length - 1;
       const addedAudio = d.audio.findLast((x) => x.sourceIndex === addedIndex),
@@ -2758,8 +2812,8 @@ export default function App({
       }
       setHighlightedItems(new Set());
       setSelectedText("");
-      setTool("clip");
-      scrollInspector();
+      if (addedAudio || addedOverlay || addedClip)
+        selectInspectorFor([addedAudio ? "audio" : addedOverlay ? "overlays" : "segments"]);
 
       setProjects(await listProjects());
       const backup = syncProject(current, media);
@@ -2781,7 +2835,8 @@ export default function App({
     }
   }
   function detachClipAudio() {
-    if (!doc || !selection.length || busy || selection.some(({ track, id }) => {
+    const targets = selection.length ? selection : inspectorMedia ? [inspectorMedia] : [];
+    if (!doc || !targets.length || busy || targets.some(({ track, id }) => {
       const clip = doc.segments.find((item) => item.id === id);
       return track !== "segments" || !clip || doc.sources[clip.sourceIndex].kind !== "video" ||
         doc.sources[clip.sourceIndex].hasAudio === false;
@@ -2789,7 +2844,7 @@ export default function App({
     try {
       const d = structuredClone(doc);
       const extracted: string[] = [];
-      for (const { id } of selection) {
+      for (const { id } of targets) {
         const clip = d.segments.find((s) => s.id === id)!;
         const start = d.segments
           .slice(0, d.segments.indexOf(clip))
@@ -3543,8 +3598,32 @@ export default function App({
         : "I found no verifiable speech pauses in the requested clips.",
     };
   }
+  function clearReference() {
+    referenceRequest.current = null;
+    setReference(null);
+    setReferenceLoad(null);
+  }
+  async function attachReference(file: File, owner: string) {
+    const request = Symbol();
+    referenceRequest.current = request;
+    const name = file.name.slice(0, 255);
+    setReference(null);
+    setReferenceLoad({ name });
+    promptField.current?.focus();
+    const isCurrent = () => referenceRequest.current === request && projectRef.current?.id === owner;
+    try {
+      const next = await makeReference(file);
+      if (!isCurrent()) return;
+      setReference(next);
+      setReferenceLoad(null);
+    } catch (error) {
+      if (isCurrent()) setReferenceLoad({ name, error: errorMessage(error) });
+    } finally {
+      if (isCurrent()) referenceRequest.current = null;
+    }
+  }
   async function sendChat(choice?: string) {
-    if (!doc || (!choice && !draftPrompt.trim() && !reference) || operationActive.current)
+    if (!doc || referenceRequest.current || (!choice && !draftPrompt.trim() && !reference) || operationActive.current)
       return;
     const initiatingProject = projectRef.current;
     if (!initiatingProject) return;
@@ -3665,8 +3744,9 @@ export default function App({
           else if (reference) setBusy("Matching reference text and pacing");
           const { speechAudio, ...referenceEvidence } = reference ?? {};
           let referenceTranscript: ReturnType<typeof normalizeTranscript> | undefined;
-          if (reference?.duration && speechAudio && previewReference === reference &&
-              !textMode && !knownTextOnly && activeSignal) {
+          const useReferenceMedia = reference?.kind === "video" && session?.profile.consent &&
+            !textMode && !knownTextOnly;
+          if (useReferenceMedia && reference.duration && speechAudio && activeSignal) {
             const saved = referenceSpeech.current.get(reference) ?? {};
             referenceSpeech.current.set(reference, saved);
             if (!saved.words) {
@@ -3754,7 +3834,7 @@ export default function App({
             reference: reference ? referenceEvidence : reference,
             ...(referenceTranscript?.length ? { referenceTranscript } : {}),
           };
-          const previewSources = reference && previewReference === reference && !textMode
+          const previewSources = useReferenceMedia
             ? context.sources.flatMap((source, index) => {
                 const url = urlsRef.current[source.id];
                 return source.kind === "video" && url
@@ -3859,19 +3939,33 @@ export default function App({
     );
   }
   async function exportVideo() {
-    if (!player.current || !project) return;
+    const preview = player.current;
+    const current = projectRef.current;
+    const owner = remoteOwner.current;
+    if (!preview || !current) return;
     setExportOpen(false);
-    abort.current = new AbortController();
     await run(
       desktop() ? "Rendering your video locally" : "Rendering your video",
       async () => {
-        const b = await player.current!.export(
-          fps,
-          setProgress,
-          abort.current!.signal,
-        );
-        if (b) download(b, project.title + ".mp4");
-        await clearNewProjectBadge(project).catch(() => {});
+        const latest = projectRef.current;
+        if (latest?.id !== current.id || owner !== remoteOwner.current) return;
+        const signal = abort.current!.signal;
+        await saveProject({ ...latest, updatedAt: Date.now() }, owner);
+        signal.throwIfAborted();
+        let b: Blob | undefined;
+        try {
+          b = await preview.export(
+            structuredClone(latest.document), fps, setProgress, signal,
+            (source) => loadProjectMedia(source, signal),
+          );
+        } catch (error) {
+          if (error instanceof TypeError && /fetch|load failed/i.test(error.message))
+            throw Error("A media read was interrupted during export. Your edit is saved. Reopen the edit and try again.");
+          throw error;
+        }
+        signal.throwIfAborted();
+        if (b) download(b, latest.title + ".mp4");
+        await clearNewProjectBadge(latest).catch(() => {});
         setNotice(
           desktop()
             ? "MP4 exported to Downloads. Your editable project is saved."
@@ -4258,13 +4352,8 @@ export default function App({
         onChange={(e) => {
           const f = e.target.files?.[0];
           const owner = projectRef.current?.id;
-          if (f && owner)
-            void run("Preparing your style reference", async () => {
-              const next = await makeReference(f, setBusy);
-              activeSignal?.throwIfAborted();
-              if (projectRef.current?.id === owner) setReference(next);
-            });
           e.target.value = "";
+          if (f && owner) void attachReference(f, owner);
         }}
       />
       <input
@@ -4344,7 +4433,7 @@ export default function App({
             <h1 id="consent-title">{uiText("Allow AI processing?")}</h1>
             <p>
               {uiText(
-                "When you use AI features, EditAI processes transcripts and attached reference frames on its servers and sends the required data to your selected AI provider. Transcription sends extracted audio. Provider privacy and retention policies apply.",
+                "When you use AI features, EditAI processes transcripts and visual samples on its servers and sends the required data to your selected AI provider. Style matching may use frames from your footage and the attached reference. Transcription sends extracted audio. Provider privacy and retention policies apply.",
               )}
             </p>
             <p>
@@ -4964,7 +5053,7 @@ export default function App({
                                       <div>{clarification[0]}</div>
                                       <div className="eva-choices" role="group" aria-label={uiText("Reply to Eva")}>
                                         {clarification.slice(1).map((choice) => (
-                                          <button key={choice} type="button" disabled={!!busy}
+                                          <button key={choice} type="button" disabled={!!busy || Boolean(referenceLoad && !referenceLoad.error)}
                                             onClick={() => void sendChat(choice)}>
                                             <span className="eva-choice-letter">{choice[0]}</span>
                                             <span>{choice.slice(3)}</span>
@@ -5034,31 +5123,22 @@ export default function App({
                             onClick={() => referenceInput.current?.click()}
                           >
                             <ImageIcon size={14} />
-                            {reference
-                              ? reference.name
-                              : uiText("Add a style reference")}
+                            {reference?.name ?? referenceLoad?.name ?? uiText("Add a style reference")}
                           </button>
-                          {reference && (
+                          {referenceLoad && !referenceLoad.error && (
+                            <small className="reference-load-status" role="status">{uiText("Preparing…")}</small>
+                          )}
+                          {(reference || referenceLoad) && (
                             <IconButton
                               label={uiText("Remove reference")}
-                              onClick={() => setReference(null)}
+                              onClick={clearReference}
                             >
                               <X size={13} />
                             </IconButton>
                           )}
                         </div>
-                        {reference?.kind === "video" && (
-                          <label className="reference-source-option">
-                            <input
-                              type="checkbox"
-                              checked={previewReference === reference}
-                              onChange={(e) => setPreviewReference(e.target.checked ? reference : null)}
-                              disabled={Boolean(busy)}
-                            />
-                            {reference.speechAudio
-                              ? uiText("Share clip stills and reference audio with Eva")
-                              : uiText("Share clip stills with Eva for shot matching")}
-                          </label>
+                        {referenceLoad?.error && (
+                          <small className="reference-load-status" role="alert">{uiText(referenceLoad.error)}</small>
                         )}
                         <form
                           onSubmit={(e) => {
@@ -5151,7 +5231,7 @@ export default function App({
                             />
                             <button
                               aria-label={uiText("Send message")}
-                              disabled={(!draftPrompt.trim() && !reference) || !!busy}
+                              disabled={(!draftPrompt.trim() && !reference) || !!busy || Boolean(referenceLoad && !referenceLoad.error)}
                             >
                               <ArrowRight size={18} />
                             </button>
@@ -5270,6 +5350,11 @@ export default function App({
                           loadReusableMedia={readReusableMedia}
                           identifyReusableMedia={identifyReusableMedia}
                           onReuse={(source, role) => void reuseLibraryMedia(source, role)}
+                          playing={playing}
+                          onPreviewAudio={() => {
+                            player.current?.pause();
+                            setPlaying(false);
+                          }}
                         />
                       </>
                     )}
@@ -5283,10 +5368,9 @@ export default function App({
                       <IconButton
                         label={uiText("Expand video preview")}
                         onClick={() => {
-                          const stage = canvas.current?.parentElement;
                           if (document.fullscreenElement)
-                            void document.exitFullscreen();
-                          else void stage?.requestFullscreen().catch(fail);
+                            void document.exitFullscreen().catch(fail);
+                          else void previewStage.current?.requestFullscreen().catch(fail);
                         }}
                       >
                         <Maximize size={16} />
@@ -5335,12 +5419,14 @@ export default function App({
                     </div>
                     <div
                       className="canvas-stage"
+                      ref={previewStage}
                       onPointerDown={(e) => {
                         if (
                           !(e.target as HTMLElement).closest(
-                            "button,input,textarea,.preview-selection,.preview-text-hit,.crop-selection",
+                            "button,input,textarea,.preview-selection,.preview-text-hit,.crop-selection,.fullscreen-preview-controls",
                           )
                         ) {
+                          rememberInspectorItem();
                           setSelected("");
                           setSelectedLayer(null);
                           setHighlightedItems(new Set());
@@ -5374,7 +5460,7 @@ export default function App({
                             setHighlightedItems(new Set());
                             setSelectedText(track === "texts" ? id : "");
                             setSelectedLayer({ track, id });
-                            setTool(track === "texts" ? "captions" : "clip");
+                            selectInspectorFor([track]);
                             player.current?.pause();
                             setPlaying(false);
                           }}
@@ -5409,6 +5495,15 @@ export default function App({
                           onCancel={closeCrop}
                         />
                       )}
+                      <FullscreenPreviewControls
+                        stage={previewStage}
+                        playing={playing}
+                        playhead={playhead}
+                        duration={total}
+                        onTogglePlay={togglePlay}
+                        onSeek={(time) => seekPreview(time, false)}
+                        onExit={() => void document.exitFullscreen().catch(fail)}
+                      />
                     </div>
                     {previewSourceError && (
                       <div className="preview-recovery" role="status">
@@ -5526,7 +5621,7 @@ export default function App({
                             onChange={(e) =>
                               patch((d) => {
                                 for (const t of d.texts)
-                                  if (allText ? highlightedItems.has(t.id) : t.id === selectedText)
+                                  if (allText ? highlightedItems.has(t.id) : t.id === textLayer.id)
                                     t.text = e.target.value;
                               })
                             }
@@ -5746,13 +5841,7 @@ export default function App({
                     playhead={playhead}
                     selected={primaryItem}
                     highlighted={highlightedItems}
-                    onSeek={(t) => {
-                      hasPositionedPlayhead.current = true;
-                      player.current?.pause();
-                      setPlaying(false);
-                      player.current?.seek(t);
-                      setPlayhead(t);
-                    }}
+                    onSeek={seekPreview}
                     onDeselect={clearTimelineSelection}
                     onSelectItems={selectTimelineItems}
                     onSelect={selectTimeline}
@@ -5760,6 +5849,7 @@ export default function App({
                     onAddText={addTextLayer}
                     playing={playing}
                     getPlaybackTime={getPlaybackTime}
+                    revealItemId={revealTimelineItem}
                     onSourceDrop={(id, drop) => {
                       const index = doc.sources.findIndex((s) => s.id === id);
                       if (index >= 0) addLibrarySource(index, drop);

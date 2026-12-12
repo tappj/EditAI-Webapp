@@ -3,7 +3,7 @@ import { NO_AUDIO } from "./transcript.ts";
 import { textLayout } from "./text-layout.ts";
 import { DEFAULT_WORD_HIGHLIGHT, textWordAt, textWords, textWordStarts } from "./text-motion.ts";
 import { audioEnvelope, motionAt, cameraZoomAt } from "./motion";
-import { desktop, isNative, type MediaResource } from "./desktop";
+import { desktop, isNative, mediaURL, type MediaResource } from "./desktop";
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import type { Document, Source, TextLayer } from "./model";
 import { atTime, audioSourceIndex, duration, cssFilter, textTiming, appearance } from "./model";
@@ -73,8 +73,8 @@ export function cancelFFmpeg() {
 }
 // WORKERFS reads large originals in slices instead of putting the entire
 // source in the WASM heap. Short sources retain the cheaper in-memory path.
-async function openEngineInput(engine: FFmpeg, blob: Blob, name: string) {
-  if (blob.size <= SINGLE_UPLOAD_BYTES) {
+export async function openEngineInput(engine: FFmpeg, blob: Blob, name: string, fileBacked = false) {
+  if (!fileBacked && blob.size <= SINGLE_UPLOAD_BYTES) {
     await engine.writeFile(name, new Uint8Array(await blob.arrayBuffer()));
     return { path: name, close: () => engine.deleteFile(name).catch(() => {}) };
   }
@@ -213,13 +213,13 @@ export async function toMP4(
     output = id + ".mp4";
   const cb = ({ progress: p }: { progress: number }) =>
     progress(Math.min(0.99, Math.max(0, p)));
+  const opened = await openEngineInput(f, blob, input);
   f.on("progress", cb);
   try {
-    await f.writeFile(input, new Uint8Array(await blob.arrayBuffer()));
     if (
       (await f.exec([
         "-i",
-        input,
+        opened.path,
         ...(maxDimension
           ? [
               "-vf",
@@ -252,7 +252,7 @@ export async function toMP4(
     return new Blob([new Uint8Array(b as Uint8Array)], { type: "video/mp4" });
   } finally {
     f.off("progress", cb);
-    await f.deleteFile(input).catch(() => {});
+    await opened.close();
     await f.deleteFile(output).catch(() => {});
   }
 }
@@ -515,6 +515,7 @@ export class Player {
     doc: Document,
     urls: Record<string, string>,
     onTime: (t: number) => void,
+    private readonly blobs?: ReadonlyMap<number, Blob>,
   ) {
     this.canvas = canvas;
     this.doc = doc;
@@ -528,7 +529,7 @@ export class Player {
       const source = this.doc.sources[index];
       const url = this.urls[source.id];
       if (!url || !isGif(source.mime, source.name) || this.gifs.has(source.id)) continue;
-      const pending = this.loadingGifs.get(source.id) ?? loadGif(url);
+      const pending = this.loadingGifs.get(source.id) ?? loadGif(this.blobs?.get(index) ?? url);
       this.loadingGifs.set(source.id, pending);
       try {
         const frame = await pending;
@@ -1196,12 +1197,13 @@ export class Player {
         fps,
       );
       job = started.id;
+      const frameRate = started.fps;
       const frames =
-        started.mode === "native" ? 0 : Math.ceil(duration(this.doc) * fps);
+        started.mode === "native" ? 0 : Math.ceil(duration(this.doc) * frameRate);
       for (let frame = 0; frame < frames; frame++) {
         signal.throwIfAborted();
         await this.renderFrame(
-          Math.min(duration(this.doc) - 0.001, frame / fps),
+          Math.min(duration(this.doc) - 0.001, frame / frameRate),
         );
         const image = await new Promise<Blob>((resolve, reject) =>
           this.canvas.toBlob(
@@ -1228,39 +1230,62 @@ export class Player {
     }
   }
   async export(
+    doc: Document,
     fps: number,
     progress: (n: number) => void,
     signal: AbortSignal,
+    loadSource: (source: Source) => Promise<MediaResource>,
   ) {
     this.pause();
     const surface = document.createElement("canvas");
     surface.width = this.canvas.width;
     surface.height = this.canvas.height;
-    const renderer = new Player(
-      surface,
-      structuredClone(this.doc),
-      this.urls,
-      () => {},
+    const indexes = new Set(
+      [...doc.segments, ...doc.audio, ...doc.overlays].flatMap(
+        (clip) => [clip.sourceIndex, audioSourceIndex(doc, clip)],
+      ),
     );
-    renderer.exporting = true;
+    const urls: Record<string, string> = {};
+    const blobs = new Map<number, Blob>();
     try {
-      return await renderer.encodeExport(fps, progress, signal);
+      for (const index of indexes) {
+        signal.throwIfAborted();
+        const source = doc.sources[index];
+        const media = await loadSource(source);
+        signal.throwIfAborted();
+        if (!isNative(media)) blobs.set(index, media);
+        urls[source.id] = mediaURL(media);
+      }
+      const renderer = new Player(surface, doc, urls, () => {}, blobs);
+      renderer.exporting = true;
+      try {
+        return await renderer.encodeExport(fps, progress, signal, blobs);
+      } finally {
+        renderer.exporting = false;
+        renderer.destroy();
+      }
     } finally {
-      renderer.exporting = false;
-      renderer.destroy();
+      for (const url of Object.values(urls))
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
     }
   }
-  async encodeExport(
+  private async encodeExport(
     fps: number,
     progress: (n: number) => void,
     signal: AbortSignal,
+    blobs: ReadonlyMap<number, Blob>,
   ) {
+    if (desktop()) {
+      await this.exportNative(fps, progress, signal);
+      return;
+    }
     if (!fps) {
-      const { Input, UrlSource, ALL_FORMATS } = await import("mediabunny");
-      const source = this.doc.sources[this.doc.segments[0].sourceIndex];
+      const { Input, BlobSource, ALL_FORMATS } = await import("mediabunny");
+      const index = this.doc.segments[0].sourceIndex;
+      const source = this.doc.sources[index];
       if (source.kind === "video") {
         const input = new Input({
-          source: new UrlSource(this.urls[source.id]),
+          source: new BlobSource(blobs.get(index)!),
           formats: ALL_FORMATS,
         });
         try {
@@ -1275,12 +1300,8 @@ export class Player {
         }
       } else fps = 30;
     }
-    if (desktop()) {
-      await this.exportNative(fps, progress, signal);
-      return;
-    }
     const { offlineExport } = await import("./offline-export");
-    const encoded = await offlineExport(this, fps, progress, signal);
+    const encoded = await offlineExport(this, fps, progress, signal, blobs);
     if (encoded) return encoded;
     this.pause();
     this.audio();

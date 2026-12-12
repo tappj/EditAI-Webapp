@@ -7,6 +7,7 @@ import {
   Film,
   ImageIcon,
   Plus,
+  Pause,
   Search,
   Upload,
   Trash2,
@@ -23,13 +24,16 @@ function fileSize(bytes?: number) {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
   return bytes >= 1000 ? `${(bytes / 1000).toFixed(1)} KB` : `${bytes} B`;
 }
-function SourcePreview({ source, url, children }: { source: Source; url?: string; children?: ReactNode }) {
-  const { kind, duration, width, height } = source;
+function SourcePreview({ source, url, children, audioControl }: {
+  source: Source; url?: string; children?: ReactNode; audioControl?: ReactNode;
+}) {
+  const { duration, width, height } = source;
+  const kind = audioControl ? "audio" : source.kind;
   const ratio = kind === "audio" ? 1 : Math.max(0.65, Math.min(1.6, (width || 1) / (height || 1)));
   return (
     <div className={`source-preview ${kind}`} style={{ aspectRatio: ratio }}>
       {children}
-      {kind === "audio" ? <AudioLines size={34} /> :
+      {kind === "audio" ? audioControl || <AudioLines size={34} /> :
         <ClipFrames library url={url} start={0} end={duration} image={kind === "image"} />}
       <span className="source-kind" aria-hidden="true">
         {kind === "audio" ? <AudioLines size={12} /> :
@@ -113,6 +117,8 @@ export function EditorSourceLibrary({
   projects,
   projectId,
   onReuse,
+  playing,
+  onPreviewAudio,
   loadReusableMedia,
   identifyReusableMedia,
 }: {
@@ -127,11 +133,46 @@ export function EditorSourceLibrary({
   loadReusableMedia: LoadReusable;
   identifyReusableMedia: (source: Source, signal: AbortSignal) => Promise<{ bytes: number; digest: string } | null>;
   onReuse: (sourceId: string, role: ReusableMediaRole) => void;
+  playing: boolean;
+  onPreviewAudio: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [browsing, setBrowsing] = useState(false);
   const [selection, setSelection] = useState<Source>();
+  const previewAudio = useRef<HTMLAudioElement>(null);
+  const previewSource = useRef<string | null>(null);
+  const audioDragIcon = useRef<HTMLImageElement>(null);
+  const [playingSource, setPlayingSource] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState(false);
+  useEffect(() => {
+    const audio = previewAudio.current;
+    return () => audio?.pause();
+  }, []);
+  useEffect(() => {
+    if (playing) previewAudio.current?.pause();
+  }, [playing]);
+  async function toggleAudioPreview(id: string) {
+    const audio = previewAudio.current;
+    const url = urls[id];
+    if (!audio || !url) return;
+    if (previewSource.current === id && !audio.paused) {
+      audio.pause();
+      return;
+    }
+    if (previewSource.current !== id || audio.src !== url) {
+      previewSource.current = id;
+      audio.src = url;
+    }
+    setPreviewError(false);
+    onPreviewAudio();
+    try {
+      await audio.play();
+    } catch (error) {
+      if (previewSource.current === id && !(error instanceof DOMException && error.name === "AbortError"))
+        setPreviewError(true);
+    }
+  }
   const sourceList = doc.sources;
   const [catalog, setCatalog] = useState<{ sources: Source[]; projects: Project[]; items: Source[]; failed?: boolean }>();
   const role = mode === "all" ? undefined : mode;
@@ -167,6 +208,14 @@ export function EditorSourceLibrary({
   if (mode === "audio") sources.reverse();
   return (
     <div className={`media-panel studio-library${mode === "audio" ? " studio-library-audio" : ""}`}>
+      <audio ref={previewAudio} preload="none"
+        onPlay={() => setPlayingSource(previewSource.current)}
+        onPause={(event) => {
+          if (event.currentTarget.paused) setPlayingSource(null);
+        }}
+        onEnded={() => setPlayingSource(null)}
+      />
+      <img ref={audioDragIcon} className="audio-drag-icon" src="/brand/audio-drag.svg" alt="" draggable={false} />
       <div className="library-heading">
         <div>
           <h3>
@@ -259,9 +308,27 @@ export function EditorSourceLibrary({
                   "application/x-editai-kind-" + s.kind,
                   "1",
                 );
+                const footage = s.primaryFootage ||
+                  (!s.libraryRole && doc.segments.some((clip) => clip.sourceIndex === index));
+                const track = mode === "audio" || s.kind === "audio" ? "audio" :
+                  mode === "overlay" && !footage ? "overlays" :
+                    s.libraryRole === "overlay" ? "overlays" : s.libraryRole;
+                if (track) e.dataTransfer.setData("application/x-editai-track-" + track, "1");
+                if (track === "audio") {
+                  previewAudio.current?.pause();
+                  if (audioDragIcon.current) e.dataTransfer.setDragImage(audioDragIcon.current, 19, 19);
+                }
               }}
             >
-              <SourcePreview source={s} url={urls[s.id]}>
+              <SourcePreview source={s} url={urls[s.id]} audioControl={mode === "audio" && (
+                <button type="button" className="source-audio-play"
+                  aria-label={uiText(playingSource === s.id ? "Pause audio preview {0}" : "Preview audio {0}", { 0: s.name })}
+                  title={uiText(playingSource === s.id ? "Pause preview" : "Preview audio")}
+                  disabled={!urls[s.id]}
+                  onClick={() => void toggleAudioPreview(s.id)}>
+                  {playingSource === s.id ? <Pause size={20} fill="currentColor" /> : <AudioLines size={26} />}
+                </button>
+              )}>
                 <button
                   className="source-remove"
                   aria-label={"Delete media " + s.name}
@@ -271,7 +338,10 @@ export function EditorSourceLibrary({
                       : uiText("Delete media")
                   }
                   disabled={used || removing}
-                  onClick={() => onRemove(index)}
+                  onClick={() => {
+                    if (previewSource.current === s.id) previewAudio.current?.pause();
+                    onRemove(index);
+                  }}
                 >
                   <Trash2 size={13} />
                 </button>
@@ -282,6 +352,7 @@ export function EditorSourceLibrary({
           );
         })}
       </div>
+      {previewError && <small role="alert">{uiText("This audio preview couldn’t play.")}</small>}
       {selection && role && (
         <ReuseConfirmation source={selection} onCancel={() => setSelection(undefined)}
           onImport={() => {

@@ -217,7 +217,8 @@ await test("native media and real FFmpeg pipeline", async (t) => {
             value: 0.75,
           },
         ]);
-        const job = await native.begin(matched, 320, 180, 30);
+        const job = await native.begin(matched, 320, 180, 0);
+        assert.equal(job.fps, 30);
         const output = await native.finish(job.id);
         assert.equal(output.frames, 130);
         const probe = JSON.parse(

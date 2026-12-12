@@ -2301,13 +2301,10 @@ progress {
   justify-content: space-between;
   gap: 5px;
 }
-.reference-source-option {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0 0 0.5rem;
-  font-size: 0.8125rem;
-  cursor: pointer;
+.reference-load-status {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
 }
 .reference-picker .text-button {
   font-size: 9px;

@@ -296,12 +296,27 @@ export class NativeVideo {
     if (this.jobs.size)
       throw Error("Finish or cancel the current export first.");
     if (
-      !(Number.isInteger(fps) && fps >= 1 && fps <= 120) ||
+      !(Number.isInteger(fps) && fps >= 0 && fps <= 120) ||
       ![width, height].every(
         (n) => Number.isInteger(n) && n >= 2 && n <= 8192 && n % 2 === 0,
       )
     )
       throw Error("Invalid export dimensions.");
+    if (!fps) {
+      const source = document.sources[document.segments[0]?.sourceIndex];
+      fps = 30;
+      if (source?.kind === "video") {
+        const { output } = await runBinary(this.ffprobe, [
+          "-v", "error", ...localInput, "-select_streams", "v:0",
+          "-show_entries", "stream=avg_frame_rate",
+          "-of", "default=noprint_wrappers=1:nokey=1", this.store.path(source.id),
+        ]);
+        const [frames, seconds = 1] = output.trim().split("/").map(Number);
+        const sourceRate = frames / seconds;
+        if (Number.isFinite(sourceRate) && sourceRate > 0)
+          fps = Math.min(120, Math.max(1, Math.round(sourceRate)));
+      }
+    }
     const destination = await this.chooseDestination();
     if (!destination) throw Error("Export cancelled.");
     const id = randomUUID(),
@@ -323,7 +338,7 @@ export class NativeVideo {
         native: true,
         controller: new AbortController(),
       });
-      return { id, mode: "native" };
+      return { id, mode: "native", fps };
     }
     const args = [
       "-v",
@@ -381,7 +396,7 @@ export class NativeVideo {
       frames: 0,
       encoder,
     });
-    return { id, mode: "frames" };
+    return { id, mode: "frames", fps };
   }
   async frame(id, png) {
     const job = this.jobs.get(id);

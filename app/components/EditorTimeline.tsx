@@ -63,6 +63,7 @@ type Props = {
   onAddAudio: () => void;
   playing: boolean;
   getPlaybackTime: () => number;
+  revealItemId?: string;
   onSourceDrop: (id: string, drop: MediaDrop) => void;
   onFilesDrop: (files: File[], drop: MediaDrop) => void;
   onAddText: () => void;
@@ -83,6 +84,7 @@ export function EditorTimeline({
   onAddAudio,
   playing,
   getPlaybackTime,
+  revealItemId,
   onSourceDrop,
   onFilesDrop,
   onAddText,
@@ -269,6 +271,22 @@ export function EditorTimeline({
     }
     return () => cancelAnimationFrame(frame);
   }, [stationaryTime, pixels, playing, getPlaybackTime, total]);
+  useEffect(() => {
+    const el = viewport.current;
+    const item = revealItemId && content.current?.querySelector<HTMLElement>(
+      `[data-timeline-item="${CSS.escape(revealItemId)}"]`,
+    );
+    if (!el || !item) return;
+    const bounds = el.getBoundingClientRect();
+    const clip = item.getBoundingClientRect();
+    const left = clip.left - bounds.left;
+    if (left < TRACK_HEADER || left > el.clientWidth - 40)
+      el.scrollLeft += left - TRACK_HEADER - 16;
+    if (clip.bottom > bounds.top + el.clientHeight)
+      el.scrollTop += clip.bottom - bounds.top - el.clientHeight + 4;
+    else if (clip.top < bounds.top + 28)
+      el.scrollTop += clip.top - bounds.top - 28;
+  }, [revealItemId]);
   function mediaRow(track: string | undefined, y: number) {
     const rows = [
       ...content.current!.querySelectorAll<HTMLElement>(
@@ -305,26 +323,35 @@ export function EditorTimeline({
     target: EventTarget | null;
     dataTransfer: DataTransfer;
   }): MediaDrop & { rowTop: number; rowHeight: number; valid: boolean } {
+    const types = e.dataTransfer.types;
     const audio =
-      e.dataTransfer.types.includes("application/x-editai-kind-audio") ||
+      types.includes("application/x-editai-track-audio") ||
+      types.includes("application/x-editai-kind-audio") ||
       (e.dataTransfer.items.length > 0 &&
         [...e.dataTransfer.items].every((item) =>
           item.type.startsWith("audio/"),
         ));
-    const row = mediaRow(audio ? "audio" : undefined, e.clientY);
-    const track = row?.dataset.track;
     const image =
-      e.dataTransfer.types.includes("application/x-editai-kind-image") ||
+      types.includes("application/x-editai-kind-image") ||
       (e.dataTransfer.items.length > 0 &&
         [...e.dataTransfer.items].every((item) =>
           item.type.startsWith("image/"),
         ));
+    const hit = (e.target as HTMLElement | null)?.closest<HTMLElement>(".sequence-row[data-track]") ?? undefined;
+    const overlay = types.includes("application/x-editai-track-overlays") ||
+      (image && (hit?.dataset.track === "texts" || hit?.dataset.track === "audio"));
+    const intended = audio ? "audio" : overlay ? "overlays" : undefined;
+    const redirected = !!intended && hit?.dataset.track !== intended;
+    const row = intended
+      ? redirected ? mediaRow(intended, e.clientY) : hit
+      : mediaRow(undefined, e.clientY);
+    const track = intended || row?.dataset.track;
     return {
       track:
         track === "audio" || track === "overlays"
           ? track
           : ("segments" as const),
-      time: Math.max(
+      time: redirected ? getPlaybackTime() : Math.max(
         0,
         Math.min(
           total,
@@ -334,10 +361,11 @@ export function EditorTimeline({
             pixels,
         ),
       ),
-      ...(row?.dataset.lane === undefined
+      ...(redirected || row?.dataset.lane === undefined
         ? {}
         : { lane: Number(row.dataset.lane) }),
       ...rowGeometry(row),
+      ...(redirected && { redirected }),
       valid: !(image && track === "audio"),
     };
   }

@@ -4732,3 +4732,19 @@ passed. Six focused cases passed locally in each browser, covering the two
 fixes, group selection and text behavior. The installed, signed Mac 1.0.10
 passed the same focused checks and its broader acceptance suite. The
 public installer and updater metadata are available.
+
+## December 11, 2026 — Layered export release
+
+Sites version 229 is live on editai.it.com. Its source tree matches GitHub
+main merge `daf4fbd` and release source `208ea1e`. The deployment retained the
+existing Site, access policy, D1 and R2 configuration. Typecheck, the web and
+desktop builds, 193 unit tests, and 45 desktop contract tests passed. Nine
+focused cases passed in each of Chromium and WebKit on the built Worker, and
+three passed in each engine against production.
+
+A five-minute Chromium fixture exported H.264 and AAC with imported audio,
+text, and an image overlay, including a repeat with a 165 MiB original. The
+saved timeline document compared equal before export, after export, and after
+reopening. Regression fixtures blocked preview fetches while real decoding
+and compositing continued. Browser sign-in used test routes. The release
+verification used test projects and did not access the owner's saved edit.

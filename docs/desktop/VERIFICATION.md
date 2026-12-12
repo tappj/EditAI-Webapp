@@ -1095,3 +1095,18 @@ The ad-hoc macOS PR job reproduced the resource-seal error documented for
 1.0.9. The branch Mac job and both Windows jobs passed, and the signed
 production installer passed independent installed acceptance. The public
 DMG and 1.0.10 updater manifest both resolved.
+
+## December 11, 2026 — Mac 1.0.11 layered export
+
+CI run `48922058568` built the DMG from the signed ZIP. The ZIP application,
+mounted DMG, and installed application matched the verified archive. Apple
+notarization, staple validation, Gatekeeper, the installed Publik session,
+and real export passed. A 300-second layered installed export produced
+H.264 at the source rate of 10 fps and AAC with preview fetches blocked. The
+saved text, overlay, and audio layers survived reopening. The prior Mac
+binary was backed up under `outputs/export-release/mac-before`.
+
+The ad-hoc PR build reproduced the known macOS resource-seal error. The Mac
+branch job and both Windows jobs passed. The signed distribution build
+passed independent verification. The public DMG and 1.0.11 updater manifest
+were checked after publication.

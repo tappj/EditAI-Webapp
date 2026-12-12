@@ -4032,7 +4032,8 @@ test("timeline drops import actual files and library sources; lifted reorder com
 
 test("playback cursor moves at animation frame cadence and captions tool stays aligned on one line", async ({
   page,
-}) => {
+}, testInfo) => {
+  const fixture = testInfo.outputPath("cursor-fixture.mp4");
   execFileSync("ffmpeg", [
     "-v",
     "error",
@@ -4045,15 +4046,15 @@ test("playback cursor moves at animation frame cadence and captions tool stays a
     "60",
     "-c",
     "copy",
-    "outputs/cursor-fixture.mp4",
+    fixture,
   ]);
   await authenticated(page);
   await openStudio(page);
   await page
     .locator("input[type=file]")
     .first()
-    .setInputFiles(join(process.cwd(), "outputs/cursor-fixture.mp4"));
-  await sendUpload(page);
+    .setInputFiles(fixture);
+  await sendUploadWithoutAutomaticEdits(page);
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
   await expect(page.locator(".timeline-clip .clip-frames span")).toHaveCount(
     12,
@@ -6993,6 +6994,90 @@ test("a stalled preview retains its last frame and recovers without changing the
   await expect(page.locator(".timeline-clip")).toHaveCount(1);
   await expect(page.locator(".text-row .sequence-item")).toHaveCount(1);
   await expect(playhead).toHaveValue("1.15");
+});
+
+test("an untrimmed punch-in keeps the video decoder and exported audio continuous", async ({
+  page,
+}, testInfo) => {
+  const fixture = testInfo.outputPath("continuous-source.mp4");
+  execFileSync("ffmpeg", [
+    "-y", "-v", "error", "-f", "lavfi", "-i",
+    "color=black:s=320x180:r=30:d=3,drawbox=x=32:y=0:w=256:h=180:color=white:t=fill",
+    "-f", "lavfi", "-i", "sine=frequency=433:sample_rate=48000:duration=3",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", fixture,
+  ]);
+  await authenticated(page);
+  await openStudio(page);
+  await page.locator("input[type=file]").first().setInputFiles(fixture);
+  await sendUploadWithoutAutomaticEdits(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const exportFile = async (name: string) => {
+    await button("Export").click();
+    const download = page.waitForEvent("download", { timeout: 60000 });
+    await button("Export video").click();
+    const path = testInfo.outputPath(name);
+    await (await download).saveAs(path);
+    await expect(page.getByRole("status").filter({ hasText: "MP4 exported" })).toBeVisible();
+    return path;
+  };
+  const original = await exportFile("unsplit.mp4");
+  const playhead = page.getByLabel("Timeline playhead", { exact: true });
+  await playhead.fill("1.5");
+  await button("Split").click();
+  await expect(page.locator(".timeline-clip")).toHaveCount(2);
+  await page.route("**/api/ai/chat", (route) => {
+    const right = route.request().postDataJSON().document.segments[1];
+    return route.fulfill({ json: {
+      message: "Added the punch-in.",
+      operations: [{
+        kind: "zoomRange", target: right.id, start: right.start, end: right.end, value: 1.2, text: "hold",
+      }],
+    } });
+  });
+  await button("Open EditAI chat").click();
+  const prompt = page.getByLabel("Message EditAI");
+  await prompt.fill("Punch in on the second clip");
+  await prompt.press("Enter");
+  await expect(page.getByText("Added the punch-in.", { exact: true })).toBeVisible();
+  await expect(page.locator(".timeline-clip")).toHaveCount(2);
+
+  const canvas = page.getByLabel("Video preview", { exact: true });
+  const sample = () => canvas.evaluate((element: HTMLCanvasElement) =>
+    element.getContext("2d")!.getImageData(Math.floor(element.width * 0.07), element.height / 2, 1, 1).data[0]);
+  await playhead.fill("0");
+  await expect.poll(() => page.locator('video[aria-hidden="true"]').evaluateAll(
+    (videos: HTMLVideoElement[]) => videos.some(video => !video.seeking && video.readyState >= 2 && video.currentTime < 0.03),
+  )).toBe(true);
+  await expect.poll(sample).toBeLessThan(30);
+  await button("Play").click();
+  const trace = await page.evaluate(async () => {
+    const playing = () => [...document.querySelectorAll<HTMLVideoElement>('video[aria-hidden="true"]')]
+      .find(video => !video.paused);
+    const started = performance.now();
+    while (!playing() && performance.now() - started < 1600)
+      await new Promise(resolve => setTimeout(resolve, 15));
+    const decoder = playing()!;
+    const events: string[] = [];
+    const record = (event: Event) => {
+      if (decoder.currentTime >= 1.1) events.push(event.type);
+    };
+    decoder.addEventListener("pause", record);
+    decoder.addEventListener("seeking", record);
+    const elapsed = performance.now();
+    while (decoder.currentTime < 1.8 && performance.now() - elapsed < 3000)
+      await new Promise(resolve => setTimeout(resolve, 15));
+    decoder.removeEventListener("pause", record);
+    decoder.removeEventListener("seeking", record);
+    return { events, sameDecoder: playing() === decoder, crossed: decoder.currentTime >= 1.8 };
+  });
+  expect(trace).toEqual({ events: [], sameDecoder: true, crossed: true });
+  await expect.poll(sample).toBeGreaterThan(220);
+  await button("Pause").click();
+  const split = await exportFile("split-punch-in.mp4");
+  const audio = (path: string) => execFileSync("ffmpeg", [
+    "-v", "error", "-i", path, "-vn", "-f", "s16le", "-",
+  ]);
+  expect(audio(split).equals(audio(original))).toBe(true);
 });
 
 test("same-source hard cuts keep decoded color frames and export without animation-frame callbacks", async ({

@@ -1,5 +1,6 @@
 import { effectiveFades } from "../lib/editor/motion.ts";
-import { audioSourceIndex } from "../lib/editor/model.ts";
+import { audioSourceIndex, duration } from "../lib/editor/model.ts";
+import { primaryAudioSpans, sourceRuns } from "../lib/editor/source-runs.ts";
 import { cleanAudioPCM, cleanAudioInput, cleanAudioOutput, cleanupSamples } from "../lib/editor/audio-cleanup.ts";
 import { denoiseSpeech } from "../lib/editor/speech-denoise.ts";
 import { spawn } from "node:child_process";
@@ -230,13 +231,19 @@ export class NativeVideo {
     );
   }
   async renderNative(job) {
+    // The native fast path is used only for visually neutral clips. Render a
+    // contiguous split as one trim so frame-rate conversion stays continuous.
+    const { runs } = sourceRuns(job.document.segments);
+    const segments = runs.map(({ first, last }) => ({
+      ...job.document.segments[first], end: job.document.segments[last].end,
+    }));
     const sources = [
-        ...new Set(job.document.segments.map((s) => s.sourceIndex)),
+        ...new Set(segments.map((s) => s.sourceIndex)),
       ],
       graph = [],
       labels = [];
     for (const source of sources) {
-      const indexes = job.document.segments
+      const indexes = segments
         .map((s, i) => (s.sourceIndex === source ? i : -1))
         .filter((i) => i >= 0);
       graph.push(
@@ -244,7 +251,7 @@ export class NativeVideo {
           indexes.map((i) => `[source${i}]`).join(""),
       );
     }
-    job.document.segments.forEach((s, i) => {
+    segments.forEach((s, i) => {
       const scale =
         job.document.framing === "fill"
           ? `scale=${job.width}:${job.height}:force_original_aspect_ratio=increase,crop=${job.width}:${job.height}`
@@ -471,7 +478,7 @@ export class NativeVideo {
         hasAudio.add(source);
       }
     }
-    let cursor = 0;
+    const total = duration(job.document);
     const filters = [],
       labels = [];
     const add = (
@@ -496,27 +503,16 @@ export class NativeVideo {
         atempo.push("atempo=0.5");
         tempo /= 0.5;
       }
-      atempo.push("atempo=" + tempo);
+      if (tempo !== 1) atempo.push("atempo=" + tempo);
       const rendered = length / speed;
       ({ fadeIn, fadeOut } = effectiveFades({ fadeIn, fadeOut }, rendered));
       filters.push(
-        `[${indexes.get(source) + 1}:a]atrim=start=${start}:duration=${length},asetpts=PTS-STARTPTS,${atempo.join(",")},volume=${volume}${fadeIn ? ",afade=t=in:d=" + Math.min(fadeIn, rendered) : ""}${fadeOut ? ",afade=t=out:st=" + Math.max(0, rendered - fadeOut) + ":d=" + Math.min(fadeOut, rendered) : ""},adelay=${Math.round(time * 1000)}:all=1[${label}]`,
+        `[${indexes.get(source) + 1}:a]atrim=start=${start}:duration=${length},asetpts=PTS-STARTPTS${atempo.length ? "," + atempo.join(",") : ""},volume=${volume}${fadeIn ? ",afade=t=in:d=" + Math.min(fadeIn, rendered) : ""}${fadeOut ? ",afade=t=out:st=" + Math.max(0, rendered - fadeOut) + ":d=" + Math.min(fadeOut, rendered) : ""},adelay=${Math.round(time * 1000)}:all=1[${label}]`,
       );
       labels.push("[" + label + "]");
     };
-    for (const segment of job.document.segments) {
-      add(
-        audioSourceIndex(job.document, segment),
-        segment.start,
-        segment.end - segment.start,
-        segment.speed,
-        segment.volume,
-        cursor,
-        segment.fadeIn,
-        segment.fadeOut,
-      );
-      cursor += (segment.end - segment.start) / segment.speed;
-    }
+    for (const { index, start, end, speed, volume, time, fadeIn, fadeOut } of primaryAudioSpans(job.document))
+      add(index, start, end - start, speed, volume, time, fadeIn, fadeOut);
     for (const audio of [
       ...job.document.audio,
       ...job.document.overlays.filter((o) => (o.volume ?? 0) > 0),
@@ -544,7 +540,7 @@ export class NativeVideo {
       // pad after mixing retimed audio, even with a downstream trim.
       filters.push(
         labels.join("") +
-          `amix=inputs=${labels.length}:normalize=0,apad=whole_dur=${cursor},atrim=duration=${cursor}[mixed]`,
+          `amix=inputs=${labels.length}:normalize=0,apad=whole_dur=${total},atrim=duration=${total}[mixed]`,
       );
       args.push(
         "-filter_complex",
@@ -563,7 +559,7 @@ export class NativeVideo {
       "-c:v",
       "copy",
       "-t",
-      String(cursor),
+      String(total),
       "-movflags",
       "+faststart",
       out,

@@ -289,7 +289,7 @@ try {
     notes,
     "EditAI Desktop 1.0.13 for macOS " +
       arch +
-      ". Keeps preview and export continuous across untrimmed splits, including during instant punch-ins. Developer ID signed, notarized, and installed-app tested. Web: https://editai.it.com.\n",
+      ". Adds visit-level PostHog analytics for onboarding and editor usage. Developer ID signed, notarized, and installed-app tested. Web: https://editai.it.com.\n",
   );
   // The draft contains the exact signed ZIP used by macOS CI to assemble the DMG.
   // Keep it private until every release artifact and the installed app pass.

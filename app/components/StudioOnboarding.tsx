@@ -33,18 +33,9 @@ import { weeklyVideoEstimate } from "@/lib/editor/time-savings";
 import { EditAIMascot } from "./EditAIMascot";
 import { EditingTimeEstimate } from "./OnboardingMotion";
 import { OnboardingQuestion } from "./OnboardingQuestion";
+import { onboardingSteps as steps, trackProductEvent } from "@/lib/editor/product-analytics";
 
 const draftKey = "editai-studio-onboarding-v1";
-const steps = [
-  "role",
-  "niches",
-  "frequency",
-  "volume",
-  "editingTime",
-  "estimate",
-  "ready",
-  "account",
-] as const;
 type Step = (typeof steps)[number];
 type Question = "role" | "niches" | "frequency" | "volume" | "editingTime";
 type Draft = { step: Step; answers: Partial<Record<Question, string[]>> };
@@ -172,6 +163,7 @@ export function StudioOnboarding({ children }: { children: ReactNode }) {
   }, [building]);
   const [direction, setDirection] = useState("forward");
   const heading = useRef<HTMLHeadingElement>(null);
+  const viewedSteps = useRef(new Set<Step>());
   const step = draft.step;
   const index = steps.indexOf(step);
   const question = Object.hasOwn(questions, step) ? (step as Question) : null;
@@ -189,6 +181,11 @@ export function StudioOnboarding({ children }: { children: ReactNode }) {
   }, [draft, restored]);
   useEffect(() => {
     if (restored) heading.current?.focus({ preventScroll: true });
+  }, [step, restored]);
+  useEffect(() => {
+    if (!restored || viewedSteps.current.has(step)) return;
+    viewedSteps.current.add(step);
+    trackProductEvent({ event: "onboarding_step_viewed", step });
   }, [step, restored]);
 
   function feedback() {

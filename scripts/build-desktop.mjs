@@ -160,6 +160,17 @@ if (!token || !/^pat_[A-Za-z0-9_.-]+$/.test(token.trim()))
 await writeFile(join(out, "publik-app-token.txt"), token.trim(), {
   mode: 0o600,
 });
+const analyticsToken = process.env.EDITAI_POSTHOG_TOKEN;
+const analyticsTokenFile = join(out, "posthog-project-token.txt");
+if (analyticsToken) {
+  if (!/^phc_[A-Za-z0-9]+$/.test(analyticsToken))
+    throw Error("Use the public PostHog project token for desktop analytics.");
+  await writeFile(analyticsTokenFile, analyticsToken, { mode: 0o600 });
+} else {
+  await unlink(analyticsTokenFile).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+}
 for (const name of await readdir(join(out, "renderer/ffmpeg")).catch(() => []))
   await unlink(join(out, "renderer/ffmpeg", name));
 await rmdir(join(out, "renderer/ffmpeg")).catch(() => {});
@@ -168,7 +179,7 @@ await writeFile(
   JSON.stringify(
     {
       name: "editai-desktop",
-      version: "1.0.12",
+      version: "1.0.13",
       type: "module",
       main: "main.mjs",
       description: "EditAI local video editing studio",

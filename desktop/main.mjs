@@ -24,6 +24,7 @@ import { readVault, writeVault } from "./vault.mjs";
 import * as sdk from "./publik.ts";
 import * as webPublik from "../lib/server/publik.ts";
 import { createApi } from "../lib/server/api.ts";
+import { analyticsConfig, captureProductEvent } from "../lib/server/product-analytics.ts";
 import { hash, encrypt, jsonBody } from "../lib/server/security.ts";
 import { validate } from "../lib/editor/model.ts";
 const sourceRoot = dirname(fileURLToPath(import.meta.url));
@@ -59,6 +60,7 @@ let window,
   ready = false,
   screen = null,
   gateResolve;
+let analyticsVisitId;
 let lastActivity = Date.now();
 let backgroundWork = false,
   quitWhenWorkFinishes = false;
@@ -126,6 +128,7 @@ async function claimHostedEvaMessage(key) {
   throw new webPublik.ApiError(503, "Eva is temporarily unavailable. Try again shortly.");
 }
 async function unlockEditor() {
+  analyticsVisitId = randomUUID();
   ready = false;
   screen = null;
   await window.loadURL(appOrigin + "/gate.html");
@@ -190,6 +193,8 @@ async function unlockEditor() {
         BUCKET: new LocalBucket(join(app.getPath("userData"), "backups")),
         SESSION_ENCRYPTION_KEY: state.encryptionKey,
         PUBLIK_APP_TOKEN: process.env.PUBLIK_APP_TOKEN,
+        EDITAI_POSTHOG_PILOT_TOKEN: development ? desktopAnalytics?.token : undefined,
+        EDITAI_POSTHOG_TOKEN: development ? undefined : desktopAnalytics?.token,
       },
       provider,
       undefined,
@@ -214,6 +219,8 @@ async function unlockEditor() {
 }
 // Source runs must never open the installed release's projects or credentials.
 const development = !app.isPackaged;
+const userDnt = (process.env.DO_NOT_TRACK ?? "").trim().toLowerCase();
+let desktopAnalytics;
 app.setName(development ? "EditAI Dev" : "EditAI");
 app.setPath("userData", join(app.getPath("appData"),
   development ? "EditAI Desktop Development" : "EditAI Desktop"));
@@ -223,6 +230,14 @@ if (development) {
   process.env.PUBLIK_TELEMETRY = "false";
 }
 async function startDesktop() {
+  if (["", "0", "false"].includes(userDnt)) {
+    desktopAnalytics = development
+      ? analyticsConfig(process.env.EDITAI_POSTHOG_PILOT_TOKEN, "test")
+      : analyticsConfig(
+          (await readFile(join(sourceRoot, "posthog-project-token.txt"), "utf8").catch(() => "")).trim(),
+          "production",
+        );
+  }
   try {
     process.env.PUBLIK_APP_TOKEN =
       process.env.PUBLIK_DESKTOP_APP_TOKEN ||
@@ -348,6 +363,14 @@ async function startDesktop() {
       )
         return new Response(null, { status: 403 });
       if (url.pathname.startsWith("/api/")) {
+        if (!ready && url.pathname === "/api/product-analytics") {
+          const origin = req.headers.get("origin");
+          const config = window?.webContents.getURL() === appOrigin + "/gate.html" &&
+            (!origin || origin === appOrigin)
+            ? desktopAnalytics
+            : undefined;
+          return captureProductEvent(req, config, "desktop", undefined, analyticsVisitId);
+        }
         if (!ready)
           return Response.json(
             { error: "Sign in with publik to continue." },
@@ -389,6 +412,8 @@ async function startDesktop() {
         }
         headers.set("origin", "https://editai.local");
         headers.set("cookie", apiCookie);
+        if (url.pathname === "/api/product-analytics" && analyticsVisitId)
+          headers.set("x-editai-analytics-visit", analyticsVisitId);
         const mutation =
           ["/api/choice", "/api/settings"].includes(url.pathname) &&
           req.method === "POST"

@@ -15,6 +15,7 @@ import {
   validLanguage,
 } from "@/lib/editor/language";
 import { trackSave } from "@/lib/editor/save-activity";
+import { trackProductEvent, type ProductEvent } from "@/lib/editor/product-analytics";
 import { AutosaveStatus } from "./components/AutosaveStatus";
 import { referenceCaptionPhrases } from "@/lib/editor/caption-phrases";
 import { firstCutProgress } from "@/lib/editor/job-progress";
@@ -883,6 +884,28 @@ export default function App({
     session?.screen.id === "ready" &&
     !session.profile.consentDecided &&
     !session.profile.consent;
+  const analyticsOwner = session?.screen.id === "ready" ? session.profile.ownerId : null;
+  const analyticsAllowed = !!analyticsOwner && telemetry && session?.profile.telemetry === true;
+  const editorAvailable = !!analyticsOwner && !pending && !session.profile.needsName && !consentRequired;
+  const analyticsVisit = useRef({ owner: "", opened: false });
+  useEffect(() => {
+    if (!analyticsOwner) {
+      analyticsVisit.current = { owner: "", opened: false };
+      return;
+    }
+    if (!analyticsAllowed) return;
+    if (analyticsVisit.current.owner !== analyticsOwner) {
+      analyticsVisit.current = { owner: analyticsOwner, opened: false };
+      trackProductEvent({ event: "publik_signed_in" });
+    }
+    if (editorAvailable && !analyticsVisit.current.opened) {
+      analyticsVisit.current.opened = true;
+      trackProductEvent({ event: "editor_opened" });
+    }
+  }, [analyticsOwner, analyticsAllowed, editorAvailable]);
+  function trackUsage(event: ProductEvent) {
+    if (analyticsAllowed) trackProductEvent(event);
+  }
   const authPopup = useRef<Window | null>(null);
   const [authPurpose, setAuthPurpose] = useState<"sign_in" | "get_plan" | null>(
     null,
@@ -2272,6 +2295,7 @@ export default function App({
       }
     });
     const ready = prepared as UploadDraft | null;
+    if (ready) trackUsage({ event: "media_imported" });
     if (ready && (kind === "analysis" || kind === "transcript")) {
       await run(
         kind === "analysis"
@@ -3484,6 +3508,7 @@ export default function App({
     await run("Preparing captions", async () => {
       change(captions(await ensureWords(doc, projectRef.current, false, false, "all"), doc.captionFormat));
       setTool("captions");
+      trackUsage({ event: "captions_generated" });
     });
   }
   const draftPrompt = appendPrompt(prompt, livePrompt);
@@ -3959,12 +3984,14 @@ export default function App({
             (source) => loadProjectMedia(source, signal),
           );
         } catch (error) {
+          if (!signal.aborted) trackUsage({ event: "export_failed" });
           if (error instanceof TypeError && /fetch|load failed/i.test(error.message))
             throw Error("A media read was interrupted during export. Your edit is saved. Reopen the edit and try again.");
           throw error;
         }
         signal.throwIfAborted();
         if (b) download(b, latest.title + ".mp4");
+        trackUsage({ event: "export_succeeded" });
         await clearNewProjectBadge(latest).catch(() => {});
         setNotice(
           desktop()
@@ -4410,6 +4437,7 @@ export default function App({
                 firstName,
                 lastName,
               });
+              trackUsage({ event: "profile_completed" });
               latestProfileName.current = saved.displayName;
               setProfileName(saved.displayName);
               setSession((current: any) => ({
@@ -6864,7 +6892,7 @@ export default function App({
             </p>
             <p>
               {uiText(
-                "Official Publik telemetry records genuine app use and can be disabled. It includes no footage, transcripts or prompts. No advertising trackers are installed.",
+                "Official Publik telemetry records genuine app use and can be disabled. EditAI also uses PostHog to measure onboarding, imports, caption generation and exports per visit. PostHog receives a temporary visit ID and the app platform. These events contain no account ID, footage, filenames, transcripts or prompts. EditAI honors Do Not Track and Global Privacy Control. No advertising trackers are installed.",
               )}
             </p>
             <h3>{uiText("Service limits")}</h3>

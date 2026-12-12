@@ -32,6 +32,7 @@ import {
   NO_AUDIO,
 } from "../editor/transcript";
 import { validAppearance, validPreset } from "../editor/profile";
+import { analyticsConfig, captureProductEvent } from "./product-analytics.ts";
 export type ApiEnvironment = {
   DB?: D1Database;
   BUCKET?: R2Bucket;
@@ -39,6 +40,8 @@ export type ApiEnvironment = {
   PUBLIK_APP_TOKEN?: string;
   RESEND_API_KEY?: string;
   SUPPORT_FROM_EMAIL?: string;
+  EDITAI_POSTHOG_PILOT_TOKEN?: string;
+  EDITAI_POSTHOG_TOKEN?: string;
 };
 export function createApi(
   env: ApiEnvironment, provider = defaultPublik, aiEngine: AiEngine = defaultAiEngine,
@@ -246,6 +249,26 @@ export function createApi(
     try {
       sameOrigin(req);
       const path = new URL(req.url).pathname.replace(/^\/api\//, "");
+      if (path === "product-analytics") {
+        const host = new URL(req.url).hostname;
+        const desktop = provider !== defaultPublik && host === "editai.local";
+        const config = (desktop || host === "editai.it.com")
+          ? analyticsConfig(env.EDITAI_POSTHOG_TOKEN, "production")
+          : undefined;
+        const capture = config ?? (desktop || ["localhost", "127.0.0.1", "[::1]"].includes(host)
+          ? analyticsConfig(env.EDITAI_POSTHOG_PILOT_TOKEN, "test")
+          : undefined);
+        const raw = cookieValue(req, cookieName);
+        const account = capture && req.method === "POST" && raw && /^[a-f0-9-]{36}$/.test(raw)
+          ? await env.DB?.prepare("SELECT owner,telemetry FROM sessions WHERE id=? AND expires_at>?")
+              .bind(await hash(raw), Date.now())
+              .first<Pick<Session, "owner" | "telemetry">>()
+          : null;
+        return captureProductEvent(
+          req, capture, desktop ? "desktop" : "web", account,
+          desktop ? req.headers.get("x-editai-analytics-visit") ?? undefined : undefined,
+        );
+      }
       const batchTicket = req.headers.get("x-editai-batch");
       if (batchTicket !== null && !isBatchRoute(path, req.method))
         throw new ApiError(403, "This action is unavailable for batch editing.");

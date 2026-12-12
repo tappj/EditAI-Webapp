@@ -62,6 +62,41 @@ endpoint. Use test projects and deliberate requests; do not delete a real accoun
 as a test. Local web dev requests send DNT to suppress engagement telemetry.
 Browser tests use their documented fixtures instead of paid provider calls.
 
+### PostHog analytics
+
+For local testing, the pilot accepts a US Cloud project token in
+`EDITAI_POSTHOG_PILOT_TOKEN`. Start the web dev server with that variable in the
+ignored `.dev.vars` file, or start the built Worker locally with Wrangler's
+`--env-file .dev.vars.posthog-pilot`. For desktop, put only the pilot token in
+that separate ignored file and run:
+
+```sh
+node --env-file=.dev.vars.posthog-pilot --run desktop:dev
+```
+
+Configure `EDITAI_POSTHOG_TOKEN` as a Sites runtime variable for
+`https://editai.it.com` and pass the public project token to the signed desktop
+build under the same variable name. It is safe for the public desktop artifact
+to carry the capture token. Use Sites to remove the runtime variable and
+redeploy if web capture needs to be disabled.
+
+Events include the platform and an environment of either `test` or
+`production`. The integration records onboarding step IDs, studio entry,
+profile completion, media imports, caption generation, and export outcomes.
+The sender honors Do Not Track and Global Privacy Control. Signed-in capture
+also respects the application's existing usage opt-out. Production uses a
+random in-memory ID for the browser page or desktop visit. It never joins that
+ID to an account or across visits, so production supports visit-level
+conversion and activity metrics. The local pilot can exercise identity
+linking with test data. Both modes exclude questionnaire answers and project
+content from the event payload.
+
+The test dashboard filters every chart to `environment: test`. It tracks
+onboarding through studio entry, first successful export within 24 hours of
+studio entry, and weekly repeat exporting. Use production-specific filters
+for customer visits. Weekly person retention is available only in the pilot.
+[EditAI Analytics Pilot](https://us.posthog.com/project/811246/dashboard/2494786)
+
 Save a checkpoint whenever it helps; it need not be a large update:
 
 ```sh

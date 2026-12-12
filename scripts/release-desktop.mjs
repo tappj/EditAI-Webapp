@@ -95,12 +95,12 @@ try {
     },
     timeout: 60000,
   });
-  if (!check.includes("publik self-test: ok editai-desktop 1.0.12"))
+  if (!check.includes("publik self-test: ok editai-desktop 1.0.13"))
     throw Error("Packaged Publik self-test failed.");
   const artifactNames = (await readdir("desktop/release")).filter(
     (n) =>
       n === "latest-mac.yml" ||
-      (n.startsWith(`EditAI-1.0.12-mac-${process.arch}.`) &&
+      (n.startsWith(`EditAI-1.0.13-mac-${process.arch}.`) &&
         /\.(dmg|zip|blockmap)$/.test(n) &&
         !n.endsWith(".dmg.blockmap")),
   );

@@ -14,6 +14,7 @@ import type { Player } from "./media";
 import { ffmpeg, cancelFFmpeg, openEngineInput } from "./media";
 import { atTime, audioSourceIndex, duration } from "./model";
 import { effectiveFades } from "./motion";
+import { primaryAudioSpans, sourceRuns } from "./source-runs";
 
 // Export owns its decoders and frame clock. Playback, speaker devices and rAF
 // cannot stall or change the timestamps of the resulting file.
@@ -68,21 +69,23 @@ export async function offlineExport(
     await output.start();
     const total = duration(player.doc),
       frames = Math.ceil(total * fps);
+    const { runs, runAt } = sourceRuns(player.doc.segments);
     player.exportFrames = new Map();
     for (let frame = 0; frame < frames; frame++) {
       signal.throwIfAborted();
       if (player.disposed) throw Error("The project changed during export. Your edit is saved; retry export.");
       const time = frame / fps,
         at = atTime(player.doc, time)!;
+      const { first, last } = runs[runAt[at.index]];
       const active = [
         {
           key: "main",
-          token: at.segment.id,
+          token: player.doc.segments[first].id,
           index: at.segment.sourceIndex,
           start: at.sourceTime,
           speed: at.segment.speed,
           end:
-            at.offset + (at.segment.end - at.segment.start) / at.segment.speed,
+            at.offset + (player.doc.segments[last].end - at.segment.start) / at.segment.speed,
         },
         ...player.doc.overlays
           .filter((o) => time >= o.start && time < o.end)
@@ -147,21 +150,9 @@ export async function offlineExport(
       time: number;
       fadeIn?: number;
       fadeOut?: number;
-    }[] = [];
-    let cursor = 0;
-    for (const s of player.doc.segments) {
-      layers.push({
-        index: audioSourceIndex(player.doc, s),
-        start: s.start,
-        length: s.end - s.start,
-        speed: s.speed,
-        volume: s.volume,
-        time: cursor,
-        fadeIn: s.fadeIn,
-        fadeOut: s.fadeOut,
-      });
-      cursor += (s.end - s.start) / s.speed;
-    }
+    }[] = primaryAudioSpans(player.doc).map(({ end, ...span }) => ({
+      ...span, length: end - span.start,
+    }));
     for (const a of [...player.doc.audio, ...player.doc.overlays])
       layers.push({
         index: audioSourceIndex(player.doc, a),
@@ -197,10 +188,10 @@ export async function offlineExport(
         tempo.push("atempo=0.5");
         speed /= 0.5;
       }
-      tempo.push("atempo=" + speed);
+      if (speed !== 1) tempo.push("atempo=" + speed);
       const length = a.length / a.speed,
         fades = effectiveFades(a, length);
-      return `[${audioSources.indexOf(a.index) + 1}:a]atrim=start=${a.start}:duration=${a.length},asetpts=PTS-STARTPTS,${tempo.join(",")},volume=${a.volume}${fades.fadeIn ? ",afade=t=in:d=" + fades.fadeIn : ""}${fades.fadeOut ? ",afade=t=out:st=" + (length - fades.fadeOut) + ":d=" + fades.fadeOut : ""},adelay=${Math.round(a.time * 1000)}:all=1[a${i}]`;
+      return `[${audioSources.indexOf(a.index) + 1}:a]atrim=start=${a.start}:duration=${a.length},asetpts=PTS-STARTPTS${tempo.length ? "," + tempo.join(",") : ""},volume=${a.volume}${fades.fadeIn ? ",afade=t=in:d=" + fades.fadeIn : ""}${fades.fadeOut ? ",afade=t=out:st=" + (length - fades.fadeOut) + ":d=" + fades.fadeOut : ""},adelay=${Math.round(a.time * 1000)}:all=1[a${i}]`;
     });
     filters.push(
       audible.map((_, i) => `[a${i}]`).join("") +

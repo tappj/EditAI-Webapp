@@ -10,6 +10,7 @@ import { atTime, audioSourceIndex, duration, cssFilter, textTiming, appearance }
 import { CLEAN_AUDIO_MIME, cleanAudioPCM, cleanAudioInput, cleanAudioOutput, cleanupSamples } from "./audio-cleanup";
 import { ColorRenderer } from "./color";
 import { isGif, loadGif } from "./gif";
+import { sourceRuns } from "./source-runs";
 let instance: FFmpeg | undefined;
 let loading: Promise<FFmpeg> | undefined;
 let loadController: AbortController | undefined;
@@ -497,6 +498,8 @@ export class Player {
     number,
     { segment: string; source: number; start: number }
   >();
+  private runSegments?: Document["segments"];
+  private decoderRuns!: ReturnType<typeof sourceRuns>;
   pendingTime: number | null = null;
   private previewWait?: { segment: string; timer?: ReturnType<typeof setTimeout> };
   onBuffering?: (buffering: boolean) => void;
@@ -604,18 +607,27 @@ export class Player {
     this.prepareMain();
     this.draw();
   }
-  // Three bounded decoder slots let adjacent cuts of the SAME source seek
-  // independently. Only current + two upcoming clips are kept warm.
+  private mainRuns() {
+    if (this.runSegments !== this.doc.segments) {
+      this.runSegments = this.doc.segments;
+      this.decoderRuns = sourceRuns(this.runSegments);
+    }
+    return this.decoderRuns;
+  }
+  private mainSlot(index: number) {
+    return this.mainRuns().runAt[index] % 3;
+  }
+  // Keep one decoder playing across contiguous splits, while preloading
+  // independent decoders for the next two changes in source time.
   prepareMain() {
     if (this.disposed) return;
     const at = atTime(this.doc, this.time);
     if (!at) return;
-    for (
-      let index = at.index;
-      index < Math.min(this.doc.segments.length, at.index + 3);
-      index++
-    ) {
-      const segment = this.doc.segments[index],
+    const { runs, runAt } = this.mainRuns();
+    const activeRun = runAt[at.index];
+    for (let index = activeRun; index < Math.min(runs.length, activeRun + 3); index++) {
+      const { first } = runs[index];
+      const segment = this.doc.segments[first],
         source = this.doc.sources[segment.sourceIndex];
       if (source.kind !== "video") continue;
       const slot = index % 3,
@@ -659,7 +671,7 @@ export class Player {
           return;
         const current = atTime(this.doc, this.time);
         const target =
-          current?.segment.id === segment.id
+          current && this.mainSlot(current.index) === slot
             ? current.sourceTime
             : segment.start;
         const time = Math.min(target, Math.max(0, video!.duration - 0.001));
@@ -674,16 +686,15 @@ export class Player {
       else video.onloadedmetadata = seek;
     }
   }
-  mainMedia() {
+  mainMedia(at = atTime(this.doc, this.time)) {
     if (this.exportFrames?.has("main")) return this.exportFrames.get("main");
-    const at = atTime(this.doc, this.time);
     if (!at) return undefined;
     const source = this.doc.sources[at.segment.sourceIndex];
     if (isGif(source.mime, source.name))
       return this.gifs.get(source.id)?.(at.sourceTime);
     return (
       this.images.get(at.segment.sourceIndex) ||
-      this.videos.get("main:" + (at.index % 3)) ||
+      this.videos.get("main:" + this.mainSlot(at.index)) ||
       this.videos.get(at.segment.sourceIndex)
     );
   }
@@ -724,7 +735,7 @@ export class Player {
         return;
       }
       if (!retried && source.kind === "video" && this.urls[source.id]) {
-        const slot = current.index % 3;
+        const slot = this.mainSlot(current.index);
         const key = "main:" + slot;
         const video = this.videos.get(key);
         if (video) {
@@ -784,7 +795,7 @@ export class Player {
     if (at)
       playSound(
         this.doc.sources[at.segment.sourceIndex].kind === "video"
-          ? "main:" + (at.index % 3)
+          ? "main:" + this.mainSlot(at.index)
           : at.segment.sourceIndex,
         at.segment.audioCleanup ? "clean-main:" + this.doc.sources[audioSourceIndex(this.doc, at.segment)].id : undefined,
         {
@@ -831,7 +842,7 @@ export class Player {
       if (v.readyState >= 1 && !v.seeking &&
           Math.abs(v.currentTime - target) > (forceSeek ? 0.001 : 0.15))
         v.currentTime = target;
-      v.playbackRate = a.speed;
+      if (v.playbackRate !== a.speed) v.playbackRate = a.speed;
       const gain = this.nodes.get(i);
       if (gain) gain.gain.value = a.volume;
       else v.volume = a.volume;
@@ -1010,9 +1021,15 @@ export class Player {
         this.fallbackFrame = setTimeout(() => tick(performance.now()), 50);
         return;
       }
-      this.time =
-        this.pendingTime ??
-        Math.min(duration(this.doc), this.time + (now - this.last) / 1000);
+      const at = atTime(this.doc, this.time);
+      const media = this.mainMedia(at);
+      // Let the active decoder clock drive preview, so a delayed paint does not
+      // cause an audio-interrupting corrective seek on continuously playing media.
+      const nextTime = !this.exporting && at && media instanceof HTMLVideoElement &&
+          !media.paused && !media.seeking && !media.ended
+        ? at.offset + (media.currentTime - at.segment.start) / at.segment.speed
+        : this.time + (now - this.last) / 1000;
+      this.time = this.pendingTime ?? Math.min(duration(this.doc), Math.max(this.time, nextTime));
       this.last = now;
       // Retain the final decoded frame; seeking to the exact source duration
       // can leave some browser decoders waiting forever for a nonexistent frame.
@@ -1093,7 +1110,7 @@ export class Player {
     if (at)
       targets.set(
         this.doc.sources[at.segment.sourceIndex].kind === "video"
-          ? "main:" + (at.index % 3)
+          ? "main:" + this.mainSlot(at.index)
           : at.segment.sourceIndex,
         at.sourceTime,
       );
